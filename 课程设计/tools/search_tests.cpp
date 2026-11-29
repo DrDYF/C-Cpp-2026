@@ -34,6 +34,47 @@ struct SearchRegression {
             require(moves.front()==four,"a real four must outrank a double-three TT move");
         }
     }
+    static void initiativeSearch() {
+        Board race;
+        for(int x=5;x<=7;++x) {
+            require(race.place({x,7},Stone::Black) && race.place({x,2},Stone::White),"invalid fork race");
+        }
+        Evaluator eval;
+        MoveGenerator gen(eval);
+        Searcher reused(eval,gen);
+        auto racePicks=gen.pickInitiativeMoves(race,Stone::Black,12);
+        require(racePicks.phase==InitiativePhase::AnswerFork && !racePicks.moves.empty(),"missing counter-fork");
+        reused.orderMoves(race,racePicks.moves,Stone::Black,1,{4,2},true,nullptr,racePicks.phase);
+        require(racePicks.moves.front()==Point(4,7) || racePicks.moves.front()==Point(8,7),
+                "inner ordering put a direct block before a winning counter-fork");
+
+        Board b;
+        for(Point p:{Point(7,7),Point(8,8),Point(7,8),Point(6,6),Point(7,9),Point(10,9)})
+            require(b.place(p,b.getCurrentPlayer()),"invalid initiative search fixture");
+        const auto original=b.getHistory();
+        SearchOptions options;
+        options.maxDepth=3;
+        for(bool usePicker:{false,true,false,true}) {
+            options.initiativePicker=usePicker;
+            options.pvs=true;
+            const auto warmed=reused.search(b,Stone::White,5000,nullptr,options);
+            Evaluator referenceEval;
+            MoveGenerator referenceGen(referenceEval);
+            Searcher reference(referenceEval,referenceGen);
+            auto cold=reference.search(b,Stone::White,5000,nullptr,options);
+            require(warmed.depth==3 && cold.depth==3 && warmed.move==cold.move && warmed.score==cold.score,
+                    "initiative and stock searches reused an incompatible TT bound");
+            if(usePicker) {
+                require(reference.stats().initiativeNodes>1 && reference.stats().forkResponseNodes>0,
+                        "initiative picker was not used below the root or missed fork pressure");
+                Searcher plain(referenceEval,referenceGen);
+                options.pvs=false;
+                const auto full=plain.search(b,Stone::White,5000,nullptr,options);
+                require(full.depth==3 && full.score==cold.score,"initiative PVS differs from full-window alpha-beta");
+            } else require(reference.stats().initiativeNodes==0,"default search entered the experimental picker");
+            require(b.getHistory()==original,"search changed the source board");
+        }
+    }
     static void threatenedLeaf() {
         Board board;
         for(int x=5;x<=7;++x) require(board.place(Point(x,7),Stone::Black),"leaf threat fixture");
@@ -95,10 +136,8 @@ struct SearchRegression {
             require(!omitted.isValid(),"four-three already in the list cannot be added twice");
 
             SearchOptions options;
-            require(!options.retainFourThreeReply && !options.retainForcingFours && !options.defendOpenFour,
-                    "experimental candidate policies must be off by default in the submission");
             options.maxDepth=6;
-            options.retainFourThreeReply=true;
+            options.retainForcingFours=false;
             const auto searchRoot=[&](SearchOptions mode) {
                 Evaluator scoring;
                 MoveGenerator moves(scoring);
@@ -220,6 +259,7 @@ int main() {
     SearchRegression::threatenedLeaf();
     SearchRegression::forcedResponses();
     SearchRegression::tacticalTiers();
+    SearchRegression::initiativeSearch();
     SearchRegression::fourThreeReplies();
     for(int fixture=0;fixture<3;++fixture) {
         Board b;

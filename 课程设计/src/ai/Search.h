@@ -6,8 +6,11 @@
 #include <chrono>
 #include <atomic>
 #include <array>
+#ifdef GOMOKU_ROOT_TRACE
+#include "RootTrace.h"
+#endif
 
-enum class SearchReason { Normal, Opening, ImmediateWin, ForcedDefense, MultipleThreatLoss, Fallback, VCFProof };
+enum class SearchReason { Normal, Opening, ImmediateWin, ForcedDefense, MultipleThreatLoss, Fallback, VCFProof, ThreatProof };
 enum class SearchStatus { Unavailable, Move, Terminal, Cancelled, NoLegalMove, Error };
 struct SearchResult {
     Point move;
@@ -20,6 +23,8 @@ struct SearchResult {
     long long vcfNodes=0;
     long long vcfWorkUnits=0;
     long long elapsedMs=0; // 由调用方填写的墙钟耗时，用于棋谱
+    long long threatNodes=0, threatWork=0;
+    bool threatRestricted=false;
 };
 struct SearchOptions {
     int maxDepth=10;
@@ -34,21 +39,31 @@ struct SearchOptions {
     int vcfWorkUnits=30000;
     int vcfTimeBudgetMs=100;
     bool threatEvasion=false; // Experimental: slower in paired strength tests.
-    bool retainFourThreeReply=false; // 未通过同预算续弈验收，提交版暂不默认启用。
+    bool retainFourThreeReply=true;
     bool retainForcingFours=false;
     bool defendOpenFour=false;
+    bool initiativePicker=false; // 开启后由同一提名器负责根部和内层，不叠加旧候选补丁。
+    bool hybridTactics=false;
+#ifdef GOMOKU_ROOT_TRACE
+    RootTrace* rootTrace=nullptr;
+#endif
+};
+struct RootSearchPlan {
+    std::chrono::steady_clock::time_point deadline;
+    MoveMask allowed;
 };
 struct SearchStats {
     long long nullWindowProbes=0, researches=0, killerHits=0, historyUpdates=0;
     long long quiescenceNodes=0, forcingMoves=0, forcedBlocks=0;
     long long tacticalPriorityFirst=0;
     long long threatEvasions=0, forcedPrunes=0;
+    long long initiativeNodes=0, forkResponseNodes=0;
 };
 class Searcher {
 public:
     Searcher(Evaluator& evaluator,MoveGenerator& moveGen);
     SearchResult search(const Board& board,Stone color,int timeLimitMs,const std::atomic<bool>* cancel=nullptr,
-                        SearchOptions options=SearchOptions{});
+                        SearchOptions options=SearchOptions{},const RootSearchPlan* plan=nullptr);
     const SearchStats& stats() const { return stats_; }
 private:
     friend struct SearchRegression;
@@ -56,8 +71,10 @@ private:
     int quiesce(Board& board,Stone color,int alpha,int beta,int ply,int remaining);
     int childScore(Board& board,Stone color,int depth,int alpha,int beta,int ply,bool first);
     void orderMoves(const Board& board,std::vector<Point>& moves,Stone color,int ply,Point ttMove,
-                    bool generated=false,const MoveMask* priority=nullptr);
+                    bool generated=false,const MoveMask* priority=nullptr,
+                    InitiativePhase phase=InitiativePhase::Ordinary);
     void recordCutoff(Point move,Stone color,int depth,int ply);
+    InitiativeSelection initiativeMoves(const Board& board,Stone color,int width);
     bool expired();
     Evaluator& evaluator_;
     MoveGenerator& moveGen_;

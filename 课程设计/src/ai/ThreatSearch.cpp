@@ -1,113 +1,184 @@
 #include "ThreatSearch.h"
-#include "Pattern.h"
+#include <algorithm>
 
-ThreatSearcher::ThreatSearcher(Evaluator& evaluator)
-    : evaluator_(evaluator) {
+namespace {
+constexpr int Side=BoardConst::SIZE;
+constexpr int Cells=Side*Side;
+Point point(int id) { return {id%Side,id/Side}; }
+int idx(Point p) { return p.y*Side+p.x; }
+Stone other(Stone s) { return s==Stone::Black ? Stone::White : Stone::Black; }
+int first(const MoveMask& mask) {
+    for(int i=0;i<Cells;++i) if(mask.test(i)) return i;
+    return -1;
 }
 
-bool ThreatSearcher::findVCF(Board& board, Stone color, int maxDepth, Point& result) {
-    auto threats = generateThreats(board, color);
-    
-    for (auto& threat : threats) {
-        board.place(threat, color);
-        
-        if (board.checkWin() == color) {
-            result = threat;
-            board.undo();
-            return true;
+// 单个五格窗口恰有三颗同色棋时，两个空点互为造四点和成五点。
+using Launches=std::array<MoveMask,Cells>;
+Launches launches(const Board& b,Stone color) {
+    Launches result{};
+    for(int d=0;d<4;++d) for(const auto& line:vcf_detail::Lines[d]) {
+        if(line.length<5) continue;
+        unsigned own=0,opponent=0;
+        for(int i=0;i<line.length;++i) {
+            const auto s=b.at({line.x+i*line.dx,line.y+i*line.dy});
+            if(s==color) own|=1u<<i;
+            else if(s!=Stone::Empty) opponent|=1u<<i;
         }
-        
-        if (vcfSearch(board, color, 1, maxDepth)) {
-            result = threat;
-            board.undo();
-            return true;
+        if(!own) continue;
+        for(int i=0;i+5<=line.length;++i) {
+            const auto stones=(own>>i)&31u;
+            if(((opponent>>i)&31u) || std::bitset<5>(stones).count()!=3) continue;
+            int a=-1,b=-1;
+            for(int j=0;j<5;++j) if(!(stones&(1u<<j))) {
+                const int id=(line.y+(i+j)*line.dy)*Side+line.x+(i+j)*line.dx;
+                if(a<0) a=id;
+                else b=id;
+            }
+            result[a].set(b);
+            result[b].set(a);
         }
-        
-        board.undo();
     }
-    
-    return false;
+    return result;
 }
 
-bool ThreatSearcher::vcfSearch(Board& board, Stone attacker, int depth, int maxDepth) {
-    if (depth >= maxDepth) return false;
-    
-    Stone defender = (attacker == Stone::Black) ? Stone::White : Stone::Black;
-    
-    // 防守方尝试所有防御
-    auto defenses = generateDefenses(board, defender);
-    
-    if (defenses.empty()) return true;  // 无法防守
-    
-    for (auto& defense : defenses) {
-        board.place(defense, defender);
-        
-        // 进攻方继续进攻
-        auto threats = generateThreats(board, attacker);
-        bool canWin = false;
-        
-        for (auto& threat : threats) {
-            board.place(threat, attacker);
-            
-            if (board.checkWin() == attacker) {
-                board.undo();
-                board.undo();
-                return true;
-            }
-            
-            if (vcfSearch(board, attacker, depth + 1, maxDepth)) {
-                canWin = true;
-                board.undo();
-                break;
-            }
-            
-            board.undo();
-        }
-        
-        board.undo();
-        
-        if (!canWin) return false;  // 找到一个有效防御
+struct Forks { bool found=false; MoveMask defense; };
+Forks againstForks(const Launches& attack) {
+    Forks f;
+    for(int i=0;i<Cells;++i) {
+        const auto n=attack[i].count();
+        if(n<2) continue;
+        // 一手必须化解每个双胜点来源；三端以上只能抢先占掉发起点。
+        MoveMask blocks;
+        if(n==2) blocks=attack[i];
+        blocks.set(i);
+        f.defense=f.found ? f.defense&blocks : blocks;
+        f.found=true;
     }
-    
+    return f;
+}
+
+void addCounters(Forks& f,const Launches& counter) {
+    for(int i=0;i<Cells;++i) if(counter[i].any()) f.defense.set(i);
+}
+
+class Placement {
+public:
+    Placement(Board& b,vcf_detail::WinningPoints& points,Point p,Stone color)
+        :b_(b),points_(points),p_(p),color_(color),ok_(b.place(p,color)) {
+        if(ok_) points_.update(p_,color_,true);
+    }
+    ~Placement() {
+        if(ok_) {
+            points_.update(p_,color_,false);
+            b_.undo();
+        }
+    }
+    Placement(const Placement&)=delete;
+    Placement& operator=(const Placement&)=delete;
+    explicit operator bool() const { return ok_; }
+private:
+    Board& b_;
+    vcf_detail::WinningPoints& points_;
+    Point p_;
+    Stone color_;
+    bool ok_;
+};
+}
+
+bool ThreatSearch::tick() {
+    if(result_.work>=workLimit_ || Clock::now()>=deadline_ || (cancel_ && cancel_->load())) return false;
+    ++result_.work;
     return true;
 }
 
-std::vector<Point> ThreatSearcher::generateThreats(const Board& board, Stone color) {
-    std::vector<Point> threats;
-    
-    // 找出所有能形成冲四的点
-    for (int y = 0; y < BoardConst::SIZE; ++y) {
-        for (int x = 0; x < BoardConst::SIZE; ++x) {
-            Point p(x, y);
-            if (board.at(p) != Stone::Empty) continue;
-            
-            int score = evaluator_.evaluateMove(board, p, color);
-            if (score >= ShapeScore::BLOCKED_FOUR) {
-                threats.push_back(p);
-            }
-        }
+int ThreatSearch::afterAttack(Board& b,vcf_detail::WinningPoints& points,Stone attacker,int attacks) {
+    if(b.checkWin()==attacker) return 1;
+    if(attacks<2) return 0;
+    const Stone defender=other(attacker);
+    if(points.find(defender).any()) return 0;
+    const auto win=points.find(attacker);
+    if(win.count()>=2) return 3;
+    if(win.any()) {
+        const Placement reply(b,points,point(first(win)),defender);
+        Point continuation;
+        const int n=reply ? prove(b,points,attacker,attacks-1,continuation) : 0;
+        return n ? n+2 : 0;
     }
-    
-    return threats;
+    if(attacks<3) return 0;
+    auto f=againstForks(launches(b,attacker));
+    if(!f.found) return 0;
+    addCounters(f,launches(b,defender));
+    // 未列出的合法防守既不能阻止全部双胜点着，也不能反冲四。
+    // 因此可由一条三半手的线覆盖；已列出的防守必须分别证成。
+    int longest=5;
+    for(int i=0;i<Cells;++i) if(f.defense.test(i)) {
+        if(!tick()) return 0;
+        const Placement reply(b,points,point(i),defender);
+        if(!reply) return 0;
+        Point continuation;
+        const int n=prove(b,points,attacker,attacks-1,continuation);
+        if(!n) return 0;
+        longest=std::max(longest,n+2);
+    }
+    return longest;
 }
 
-std::vector<Point> ThreatSearcher::generateDefenses(const Board& board, Stone color) {
-    Stone attacker = (color == Stone::Black) ? Stone::White : Stone::Black;
-    
-    // 找出对方的威胁点附近
-    std::vector<Point> defenses;
-    
-    for (int y = 0; y < BoardConst::SIZE; ++y) {
-        for (int x = 0; x < BoardConst::SIZE; ++x) {
-            Point p(x, y);
-            if (board.at(p) != Stone::Empty) continue;
-            
-            int score = evaluator_.evaluateMove(board, p, attacker);
-            if (score >= ShapeScore::THREE) {
-                defenses.push_back(p);
-            }
+int ThreatSearch::prove(Board& b,vcf_detail::WinningPoints& points,Stone attacker,int attacks,Point& best) {
+    if(attacks<=0 || !tick() || b.checkWin()!=Stone::Empty) return 0;
+    ++result_.nodes;
+    const auto own=points.find(attacker);
+    if(own.any()) {
+        best=point(first(own));
+        return 1;
+    }
+    if(attacks<2) return 0;
+    const auto their=points.find(other(attacker));
+    if(their.count()>1) return 0;
+    std::vector<ScoredMove> candidates;
+    if(their.any()) {
+        candidates.push_back({point(first(their)),0});
+    } else {
+        const int side=attacker==Stone::Black ? 0 : 1;
+        b.forEachCandidate([&](Point p) {
+            const auto a=eval_.analyzeMove(b,p)[side];
+            if(a.fours || (attacks>=3 && a.threes))
+                candidates.push_back({p,a.score,a.fours ? 0 : 1});
+        });
+        std::stable_sort(candidates.begin(),candidates.end());
+    }
+    for(const auto& a:candidates) {
+        if(!tick()) return 0;
+        const Placement move(b,points,a.move,attacker);
+        if(!move) continue;
+        if(const int n=afterAttack(b,points,attacker,attacks)) {
+            best=a.move;
+            return n;
         }
     }
-    
-    return defenses;
+    return 0;
+}
+
+ThreatResult ThreatSearch::run(const Board& source,Stone attacker,int attacks,int work,
+                               Clock::time_point deadline,const std::atomic<bool>* cancel) {
+    result_={};
+    deadline_=deadline;
+    cancel_=cancel;
+    workLimit_=work;
+    if(source.checkWin()!=Stone::Empty || attacker==Stone::Empty || !tick()) return result_;
+    Board b=source;
+    vcf_detail::WinningPoints points(b);
+    // 先交付可严格证明的根部排除项；即使后续主动证明超时，也不丢这些事实。
+    if(points.find(attacker).none() && points.find(other(attacker)).none()) {
+        auto f=againstForks(launches(b,other(attacker)));
+        if(f.found) {
+            addCounters(f,launches(b,attacker));
+            result_.defenses=f.defense;
+        }
+    }
+    result_.matePlies=prove(b,points,attacker,std::clamp(attacks,0,12),result_.win);
+    if(Clock::now()>=deadline_ || (cancel_ && cancel_->load())) {
+        result_.win={};
+        result_.matePlies=0;
+    }
+    return result_;
 }

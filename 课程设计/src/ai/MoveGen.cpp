@@ -5,8 +5,9 @@
 
 namespace {
 int pointId(Point p) { return p.y*BoardConst::SIZE+p.x; }
+}
 
-bool openFourBlocks(const Board& board,Stone opponent,const std::vector<Point>& threats,MoveMask& blocks) {
+bool MoveGenerator::forkBlocks(const Board& board,Stone opponent,const std::vector<Point>& threats,MoveMask& blocks) {
     if(threats.empty()) return false;
     vcf_detail::WinningPoints wins(board);
     bool found=false;
@@ -24,7 +25,6 @@ bool openFourBlocks(const Board& board,Stone opponent,const std::vector<Point>& 
         if(blocks.none()) break;
     }
     return found;
-}
 }
 
 MoveGenerator::MoveGenerator(Evaluator& evaluator):evaluator_(evaluator) {}
@@ -72,7 +72,7 @@ std::vector<Point> MoveGenerator::generateMoves(const Board& board,Stone color,i
     auto middle=scored.begin()+k;
     std::partial_sort(scored.begin(),middle,scored.end(),less);
     MoveMask defenseStage;
-    if(defend && !immediate && openFourBlocks(board,color==Stone::Black?Stone::White:Stone::Black,
+    if(defend && !immediate && forkBlocks(board,color==Stone::Black?Stone::White:Stone::Black,
                                    openFourThreats,defenseStage)) {
         // 冲四可以在别处先手反击，但能否救局仍由搜索判定。
         for(const auto& candidate:scored) {

@@ -15,9 +15,13 @@ int firstPoint(const std::bitset<Cells>& mask) {
 }
 
 AIEngine::AIEngine()
-    : moveGen_(evaluator_), searcher_(evaluator_, moveGen_), vcfSearcher_(evaluator_) {}
+    : moveGen_(evaluator_), searcher_(evaluator_, moveGen_), vcfSearcher_(evaluator_), threatSearcher_(evaluator_) {}
 
 SearchResult AIEngine::think(const Board& board,int timeLimitMs,const std::atomic<bool>* cancel,SearchOptions options) {
+#ifdef GOMOKU_ROOT_TRACE
+    // 成五、必挡、VCF 和取消可能根本不进主搜索，不能留下前一手的窗口。
+    if(options.rootTrace) options.rootTrace->reset();
+#endif
     const auto start=std::chrono::steady_clock::now();
     auto cancelled=[] { SearchResult r; r.status=SearchStatus::Cancelled; return r; };
     if(cancel && cancel->load()) return cancelled();
@@ -51,6 +55,31 @@ SearchResult AIEngine::think(const Board& board,int timeLimitMs,const std::atomi
         int defendedScore=evaluator_.evaluateFull(probe,current);
         if(cancel && cancel->load()) return cancelled();
         return {block,defendedScore,1,tacticalNodes,SearchReason::ForcedDefense,SearchStatus::Move};
+    }
+    if(options.hybridTactics && options.vcf) {
+        const auto total=std::chrono::milliseconds(std::max(1,timeLimitMs));
+        const auto tactics=threatSearcher_.run(board,current,options.vcfMaxAttackMoves,
+                      options.vcfWorkUnits,start+total/4,cancel);
+        if(cancel && cancel->load()) return cancelled();
+        if(tactics.win.isValid()) {
+            // 和旧 VCF 一样上报进攻手数；杀分仍按棋局半手距离编码。
+            SearchResult result{tactics.win,SearchScore::Mate-tactics.matePlies,(tactics.matePlies+1)/2,
+                                tacticalNodes+tactics.nodes,SearchReason::ThreatProof,SearchStatus::Move};
+            result.threatNodes=tactics.nodes;
+            result.threatWork=tactics.work;
+            return result;
+        }
+        const RootSearchPlan plan{start+total,tactics.defenses};
+        auto result=searcher_.search(board,current,timeLimitMs,cancel,options,&plan);
+        result.nodes+=tacticalNodes+tactics.nodes;
+        result.threatNodes=tactics.nodes;
+        result.threatWork=tactics.work;
+        result.threatRestricted=tactics.defenses.any();
+        if(threatCount>1 && result.status==SearchStatus::Move) {
+            result.score=-SearchScore::Mate+2;
+            result.reason=SearchReason::MultipleThreatLoss;
+        }
+        return result;
     }
     int elapsed=static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());
     int remaining=std::max(1,timeLimitMs-elapsed);

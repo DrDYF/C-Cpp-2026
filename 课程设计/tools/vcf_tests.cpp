@@ -60,8 +60,78 @@ void checkProof(const Board& board,const VCFResult& result,Stone attacker) {
     }
     throw std::runtime_error("proof line ended without a win or terminal fork");
 }
+
+bool winsInTwoAttacks(Board& board,Stone attacker) {
+    const Stone defender=attacker==Stone::Black?Stone::White:Stone::Black;
+    if(!bruteWins(board,attacker).empty()) return true;
+    std::vector<Point> moves;
+    board.appendCandidates(moves);
+    for(Point p:moves) {
+        if(!board.place(p,attacker)) continue;
+        const bool fork=bruteWins(board,defender).empty() && bruteWins(board,attacker).size()>=2;
+        board.undo();
+        if(fork) return true;
+    }
+    return false;
+}
+
+void checkHybrid() {
+    using Clock=ThreatSearch::Clock;
+    for(Stone attack:{Stone::Black,Stone::White}) {
+        const Stone defense=attack==Stone::Black?Stone::White:Stone::Black;
+        Board cross;
+        for(Point p:{Point(6,7),Point(8,7),Point(7,6),Point(7,8)}) place(cross,p,attack);
+        for(Point p:{Point(0,0),Point(2,0),Point(4,1),Point(0,3)}) place(cross,p,defense);
+        if(attack==Stone::White) place(cross,{14,14},defense);
+        Evaluator eval;
+        ThreatSearch tactical(eval);
+        const auto run=[&](const Board& b,int turns=3,int units=30000) {
+            return tactical.run(b,attack,turns,units,Clock::now()+std::chrono::seconds(2),nullptr);
+        };
+        const auto won=run(cross);
+        require(won.win==Point(7,7) && won.matePlies==5,"double-three proof must include every defense");
+        require(!run(cross,2).win.isValid(),"double-three proof exceeded attack depth");
+        require(!run(cross,3,1).win.isValid(),"work exhaustion must not produce a proof");
+        require(!tactical.run(cross,attack,3,30000,Clock::now(),nullptr).win.isValid(),
+                "expired tactical phase produced a proof");
+        Board child=cross;
+        place(child,won.win,attack);
+        int checked=0;
+        for(int i=0;i<225;++i) {
+            const Point p(i%15,i/15);
+            if(!child.place(p,defense)) continue;
+            require(child.checkWin()==Stone::Empty && winsInTwoAttacks(child,attack),
+                    "independent enumeration refuted double-three proof");
+            child.undo();
+            ++checked;
+        }
+        require(checked==225-static_cast<int>(child.getHistory().size()),"incomplete defense enumeration");
+        SearchOptions opts;
+        opts.hybridTactics=true;
+        const auto decision=AIEngine{}.think(cross,1500,nullptr,opts);
+        require(decision.reason==SearchReason::ThreatProof && decision.move==won.win && decision.threatNodes>0 &&
+                decision.depth==3 && decision.score==SearchScore::Mate-5,
+                "hybrid engine did not dispatch the proven attack");
+    }
+
+    Board defense;
+    for(Point p:{Point(6,7),Point(7,7),Point(8,7)}) place(defense,p,Stone::White);
+    for(Point p:{Point(3,1),Point(4,1),Point(5,1)}) place(defense,p,Stone::Black);
+    Evaluator eval;
+    ThreatSearch tactical(eval);
+    const auto allowed=tactical.run(defense,Stone::Black,0,30000,Clock::now()+std::chrono::seconds(2),nullptr).defenses;
+    require(allowed.any() && allowed.test(2+15) && !allowed.test(0),"root plan dropped a counter-four or kept a pass");
+    MoveGenerator gen(eval);
+    Searcher search(eval,gen);
+    RootSearchPlan plan{Clock::now(),MoveMask{}.set(224)};
+    const auto expired=search.search(defense,Stone::Black,1500,nullptr,{},&plan);
+    require(expired.status==SearchStatus::Move && expired.move==Point(14,14) && expired.depth==0,
+            "shared expired deadline must retain a legal allowed move outside ordinary candidates");
+}
+
 int main() {
     checkWinningMasks();
+    checkHybrid();
     Board fork;
     for(int x=4;x<=6;++x) place(fork,Point(x,7),Stone::Black);
     for(int y=4;y<=6;++y) place(fork,Point(7,y),Stone::Black);

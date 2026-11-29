@@ -6,7 +6,7 @@
 #include <string_view>
 
 int main(int argc,char** argv) {
-    if(argc!=4) return 2;
+    if(argc!=4 && (argc!=5 || std::string_view(argv[4])!="--initiative-picker")) return 2;
     const std::string_view budgetArg(argv[3]);
     int budget=0;
     const auto parsed=std::from_chars(budgetArg.data(),budgetArg.data()+budgetArg.size(),budget);
@@ -21,6 +21,7 @@ int main(int argc,char** argv) {
     if(input.bad() || board.checkWin()!=Stone::Empty || board.getHistory().size()==225) return 4;
     AIEngine engine;
     SearchOptions options;
+    options.initiativePicker=argc==5;
 #ifdef GOMOKU_MATCH_DEFEND_OPEN_FOUR
     options.defendOpenFour=true;
 #endif

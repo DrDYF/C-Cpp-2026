@@ -11,6 +11,7 @@ inline const char* searchReasonName(SearchReason reason) {
         case SearchReason::MultipleThreatLoss: return "multiple_threat_loss";
         case SearchReason::Fallback: return "fallback";
         case SearchReason::VCFProof: return "vcf_proof";
+        case SearchReason::ThreatProof: return "threat_proof";
     }
     return "unknown";
 }

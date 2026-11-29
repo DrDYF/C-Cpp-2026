@@ -2,16 +2,24 @@
 #include "QuiescentOrder.h"
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 namespace { constexpr int INF=SearchScore::Infinity; }
 Searcher::Searcher(Evaluator& e,MoveGenerator& m):evaluator_(e),moveGen_(m),tt_(64) {}
+InitiativeSelection Searcher::initiativeMoves(const Board& board,Stone color,int width) {
+    auto selected=moveGen_.pickInitiativeMoves(board,color,width);
+    ++stats_.initiativeNodes;
+    if(selected.phase==InitiativePhase::AnswerFork) ++stats_.forkResponseNodes;
+    return selected;
+}
 bool Searcher::expired() {
     if((cancel_ && cancel_->load()) || std::chrono::steady_clock::now()>=deadline_) timeUp_=true;
     return timeUp_;
 }
 void Searcher::orderMoves(const Board& board,std::vector<Point>& moves,Stone color,int ply,Point ttMove,
-                          bool generated,const MoveMask* priority) {
-    if(!options_.heuristics || moves.size()<2) return;
+                          bool generated,const MoveMask* priority,InitiativePhase phase) {
+    // 对方可造双胜点时，旧排序会把普通堵点排到我方双胜反击之前。
+    if(!options_.heuristics || moves.size()<2 || phase==InitiativePhase::AnswerFork) return;
     std::array<int,225> tiers{};
     std::array<int,225> scores{};
     const int own=color==Stone::Black?0:1;
@@ -54,14 +62,22 @@ int Searcher::childScore(Board& board,Stone color,int depth,int alpha,int beta,i
     if(first || !options_.pvs) return -negamax(board,color,depth,-beta,-alpha,ply);
     ++stats_.nullWindowProbes;
     int score=-negamax(board,color,depth,-alpha-1,-alpha,ply);
+#ifdef GOMOKU_ROOT_TRACE
+    if(ply==1 && options_.rootTrace && !timeUp_)
+        options_.rootTrace->scouted(score,score>alpha && score<beta);
+#endif
     if(!timeUp_ && score>alpha && score<beta) {
         ++stats_.researches;
         score=-negamax(board,color,depth,-beta,-alpha,ply);
     }
     return score;
 }
-SearchResult Searcher::search(const Board& board,Stone color,int timeLimitMs,const std::atomic<bool>* cancel,SearchOptions options) {
+SearchResult Searcher::search(const Board& board,Stone color,int timeLimitMs,const std::atomic<bool>* cancel,
+                              SearchOptions options,const RootSearchPlan* plan) {
     cancel_=cancel; nodes_=0; timeUp_=false; options_=options; stats_=SearchStats{};
+#ifdef GOMOKU_ROOT_TRACE
+    if(options_.rootTrace) options_.rootTrace->reset();
+#endif
     options_.quiescenceDepth=std::clamp(options_.quiescenceDepth,0,8);
     const int leafMode=options_.quiescence ? options_.quiescenceDepth+(options_.threatEvasion?16:0) : -1;
     if(leafMode!=ttQuiescenceDepth_) {
@@ -69,13 +85,26 @@ SearchResult Searcher::search(const Board& board,Stone color,int timeLimitMs,con
         ttQuiescenceDepth_=leafMode;
     }
     killers_={}; history_={};
-    deadline_=std::chrono::steady_clock::now()+std::chrono::milliseconds(std::max(1,timeLimitMs));
+    deadline_=plan ? plan->deadline : std::chrono::steady_clock::now()+std::chrono::milliseconds(std::max(1,timeLimitMs));
     SearchResult result;
     if(board.checkWin()!=Stone::Empty || board.getHistory().size()==225) { result.status=SearchStatus::Terminal; return result; }
     if(cancel_ && cancel_->load()) { result.status=SearchStatus::Cancelled; return result; }
-    auto candidates=moveGen_.generateMoves(board,color,options_.rootCandidates,MoveTierMode::Structural,
-                                          nullptr,nullptr,options_.defendOpenFour ?
-                                          MoveTailPolicy::DefendOpenFour : MoveTailPolicy::Standard);
+    auto candidates=options_.initiativePicker ? initiativeMoves(board,color,options_.rootCandidates).moves :
+        moveGen_.generateMoves(board,color,options_.rootCandidates,MoveTierMode::Structural,
+                               nullptr,nullptr,options_.defendOpenFour ?
+                               MoveTailPolicy::DefendOpenFour : MoveTailPolicy::Standard);
+    if(plan && plan->allowed.any()) {
+        // 防守集合是硬约束；候选生成的名额不得再次裁掉其中的合法着。
+        auto remaining=plan->allowed;
+        candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](Point p) {
+            const int id=p.y*15+p.x;
+            if(!remaining.test(id)) return true;
+            remaining.reset(id);
+            return false;
+        }),candidates.end());
+        for(int i=0;i<225;++i) if(remaining.test(i) && board.at({i%15,i/15})==Stone::Empty)
+            candidates.emplace_back(i%15,i/15);
+    }
     if(candidates.empty()) {
         for(int y=0;y<15 && candidates.empty();++y) for(int x=0;x<15;++x)
             if(board.at(Point(x,y))==Stone::Empty) { candidates.push_back(Point(x,y)); break; }
@@ -89,6 +118,9 @@ SearchResult Searcher::search(const Board& board,Stone color,int timeLimitMs,con
             auto previous=std::find(candidates.begin(),candidates.end(),result.move);
             if(previous!=candidates.end()) std::rotate(candidates.begin(),previous,previous+1);
         }
+#ifdef GOMOKU_ROOT_TRACE
+        if(options_.rootTrace) options_.rootTrace->begin(depth,candidates);
+#endif
         Board position=board;
         int alpha=-INF,beta=INF,score=-INF;
         Point best=candidates.front(); bool first=true;
@@ -97,14 +129,23 @@ SearchResult Searcher::search(const Board& board,Stone color,int timeLimitMs,con
             if(!position.place(move,color)) continue;
             evaluator_.makeMove(position,move);
             Stone opponent=color==Stone::Black?Stone::White:Stone::Black;
+#ifdef GOMOKU_ROOT_TRACE
+            if(options_.rootTrace) options_.rootTrace->enter(move,alpha,beta,!first && options_.pvs);
+#endif
             int value=childScore(position,opponent,depth-1,alpha,beta,1,first);
             position.undo(); evaluator_.unmakeMove();
             if(timeUp_) break;
+#ifdef GOMOKU_ROOT_TRACE
+            if(options_.rootTrace) options_.rootTrace->returned(value);
+#endif
             first=false;
             if(value>score) { score=value; best=move; }
             alpha=std::max(alpha,value);
         }
         if(timeUp_) break;
+#ifdef GOMOKU_ROOT_TRACE
+        if(options_.rootTrace) options_.rootTrace->commit();
+#endif
         result.move=best; result.score=score; result.depth=depth;
         // Only an immediate win or a next-turn double winning point is exact
         // at the root. Longer mate scores come from capped candidate search;
@@ -212,13 +253,15 @@ int Searcher::negamax(Board& board,Stone color,int depth,int alpha,int beta,int 
         return std::clamp(evaluator_.evaluate(board,color),-SearchScore::Mate/2,SearchScore::Mate/2);
     }
     ++nodes_;
-    const bool retainAll=options_.retainForcingFours && !options_.defendOpenFour;
-    const bool retainReply=!retainAll && options_.retainFourThreeReply && ply==1;
+    const bool staged=!options_.initiativePicker && options_.defendOpenFour;
+    const bool retainAll=!options_.initiativePicker && options_.retainForcingFours && !staged;
+    const bool retainReply=!options_.initiativePicker && !retainAll && options_.retainFourThreeReply && ply==1;
     uint64_t hash=board.getHash()^(color==Stone::White ? 0x9e3779b97f4a7c15ULL : 0ULL);
     // 候选不同的节点不能共用分数界，尤其是换手后同一盘面移到了另一层时。
     if(retainReply) hash^=0xd1b54a32d192ed03ULL;
     if(retainAll) hash^=0x94d049bb133111ebULL;
-    if(options_.defendOpenFour) hash^=0xbf58476d1ce4e5b9ULL;
+    if(staged) hash^=0xbf58476d1ce4e5b9ULL;
+    if(options_.initiativePicker) hash^=0x243f6a8885a308d3ULL;
     int ttScore; Point ttMove; TTEntry::Flag ttFlag;
     const int originalAlpha=alpha;
     if(tt_.probe(hash,depth,ttScore,ttMove,ttFlag,ply)) {
@@ -228,11 +271,18 @@ int Searcher::negamax(Board& board,Stone color,int depth,int alpha,int beta,int 
     }
     Point omittedFourThree;
     MoveMask priority;
-    const auto tailPolicy=options_.defendOpenFour ? MoveTailPolicy::DefendOpenFour :
+    const auto tailPolicy=staged ? MoveTailPolicy::DefendOpenFour :
                           retainAll ? MoveTailPolicy::KeepForcingFours : MoveTailPolicy::Standard;
-    auto moves=moveGen_.generateMoves(board,color,12,MoveTierMode::Structural,nullptr,
-                                     retainReply ? &omittedFourThree : nullptr,tailPolicy,
-                                     options_.defendOpenFour ? &priority : nullptr);
+    InitiativePhase phase=InitiativePhase::Ordinary;
+    std::vector<Point> moves;
+    if(options_.initiativePicker) {
+        auto selected=initiativeMoves(board,color,12);
+        phase=selected.phase;
+        moves=std::move(selected.moves);
+    } else {
+        moves=moveGen_.generateMoves(board,color,12,MoveTierMode::Structural,nullptr,
+                                    retainReply ? &omittedFourThree : nullptr,tailPolicy,staged ? &priority : nullptr);
+    }
     if(expired()) return 0;
     if(moves.empty()) return 0;
     const int own=color==Stone::Black?0:1;
@@ -245,6 +295,8 @@ int Searcher::negamax(Board& board,Stone color,int depth,int alpha,int beta,int 
             return SearchScore::Mate-(ply+1);
         }
         if(scores[1-own].score>=ShapeScore::FIVE) blocks.push_back(move);
+        if(options_.initiativePicker && (scores[own].openFours || scores[own].fours>1))
+            priority.set(move.y*BoardConst::SIZE+move.x);
     }
     if(blocks.size()>1) {
         ++stats_.forcedPrunes;
@@ -257,7 +309,7 @@ int Searcher::negamax(Board& board,Stone color,int depth,int alpha,int beta,int 
         moves.push_back(omittedFourThree);
     }
     tt_.probe(hash,0,ttScore,ttMove,ttFlag,ply);
-    orderMoves(board,moves,color,ply,ttMove,generated,priority.any() ? &priority : nullptr);
+    orderMoves(board,moves,color,ply,ttMove,generated,priority.any() ? &priority : nullptr,phase);
     int bestScore=-INF; Point bestMove=moves.front(); bool first=true;
     for(Point move:moves) {
         if(expired()) return 0;

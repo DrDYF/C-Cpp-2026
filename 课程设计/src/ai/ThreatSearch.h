@@ -1,19 +1,29 @@
 #pragma once
-#include "core/Board.h"
-#include "Evaluator.h"
+#include "MoveGen.h"
+#include "VCFWinningPoints.h"
+#include <atomic>
+#include <chrono>
 
-// VCF (Victory by Continuous Four) 算杀
-class ThreatSearcher {
+struct ThreatResult {
+    Point win;
+    int matePlies=0;
+    long long nodes=0, work=0;
+    MoveMask defenses;
+};
+
+class ThreatSearch {
 public:
-    ThreatSearcher(Evaluator& evaluator);
-    
-    // 尝试找到 VCF 杀棋
-    bool findVCF(Board& board, Stone color, int maxDepth, Point& result);
-    
+    using Clock=std::chrono::steady_clock;
+    explicit ThreatSearch(Evaluator& evaluator):eval_(evaluator) {}
+    ThreatResult run(const Board& source,Stone attacker,int attacks,int work,
+                     Clock::time_point deadline,const std::atomic<bool>* cancel);
 private:
-    bool vcfSearch(Board& board, Stone attacker, int depth, int maxDepth);
-    std::vector<Point> generateThreats(const Board& board, Stone color);
-    std::vector<Point> generateDefenses(const Board& board, Stone color);
-    
-    Evaluator& evaluator_;
+    int prove(Board& b,vcf_detail::WinningPoints& points,Stone attacker,int attacks,Point& best);
+    int afterAttack(Board& b,vcf_detail::WinningPoints& points,Stone attacker,int attacks);
+    bool tick();
+    Evaluator& eval_;
+    Clock::time_point deadline_;
+    const std::atomic<bool>* cancel_=nullptr;
+    ThreatResult result_;
+    int workLimit_=0;
 };

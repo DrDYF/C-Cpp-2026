@@ -4,6 +4,7 @@
 #include "MoveGen.h"
 #include "Search.h"
 #include "VCFSearch.h"
+#include "ThreatSearch.h"
 
 class AIEngine {
 public:
@@ -15,4 +16,5 @@ private:
     MoveGenerator moveGen_;
     Searcher searcher_;
     VCFSearcher vcfSearcher_;
+    ThreatSearch threatSearcher_;
 };
