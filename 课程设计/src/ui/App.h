@@ -12,7 +12,8 @@
 
 class App {
 public:
-    App();
+    static constexpr int DefaultThinkSeconds=60;
+    explicit App(int aiBudgetMs=DefaultThinkSeconds*1000);
     ~App();
     void run();
 private:
@@ -43,5 +44,6 @@ private:
     std::string aiError_;
     SearchResult lastSearch_;
     GameRecordWriter record_;
-    static constexpr int AI_BUDGET_MS=1500;
+    const int aiBudgetMs_;
+    const SearchOptions searchOptions_;
 };

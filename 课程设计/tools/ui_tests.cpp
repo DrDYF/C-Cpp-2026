@@ -6,6 +6,12 @@
 #include <thread>
 
 struct AppTestAccess {
+    static void verifyDefaultBudget(const App& app) {
+        require(app.aiBudgetMs_==60000,"competition budget must default to 60 seconds");
+        require(app.searchOptions_.maxDepth==24 && app.searchOptions_.stopBeforeNext &&
+                app.searchOptions_.reduceQuiet && app.searchOptions_.proveAttack &&
+                app.searchOptions_.filterDefense,"GUI must use accepted classic configuration");
+    }
     static void require(bool ok,const char* why) { if(!ok) throw std::runtime_error(why); }
     static void pump(App& app) { app.update(); app.render(); }
     static void waitFor(App& app,size_t count,int ms=2800) {
@@ -105,6 +111,8 @@ struct AppTestAccess {
             GameRecord rec; std::string err; Board replay;
             require(!app.record_.failed() && !app.record_.path().empty(),"record file missing");
             require(loadRecord(app.record_.path(),rec,err) && replayRecord(rec,-1,replay,err),"record replay failed");
+            require(rec.meta.find(" budget_ms="+std::to_string(app.aiBudgetMs_)+" ")!=std::string::npos,
+                    "configured budget missing from record");
             require(replay.getHash()==app.board_.getHash() && replay.getHistory().size()==app.board_.getHistory().size(),"record replay differs from board");
             require(rec.events.size()==2 && rec.events[1].move.source=="ai" && rec.events[1].move.depth>0 && rec.events[1].move.elapsedMs>0,"AI move metadata missing");
         }
@@ -114,7 +122,12 @@ struct AppTestAccess {
 int main() {
     for(int i=0;i<5;++i) {
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
-        auto app=std::make_unique<App>();
+        if(i==0) {
+            auto app=std::make_unique<App>();
+            AppTestAccess::verifyDefaultBudget(*app);
+            continue;
+        }
+        auto app=std::make_unique<App>(1500);
         if(i==4) AppTestAccess::run(*app);
         std::cout<<"Debug start "<<i+1<<" passed\n";
     }

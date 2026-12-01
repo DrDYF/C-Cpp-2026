@@ -23,6 +23,8 @@ SearchResult AIEngine::think(const Board& board,int timeLimitMs,const std::atomi
     if(options.rootTrace) options.rootTrace->reset();
 #endif
     const auto start=std::chrono::steady_clock::now();
+    const auto total=std::chrono::milliseconds(std::max(1,timeLimitMs));
+    const auto deadline=start+total;
     auto cancelled=[] { SearchResult r; r.status=SearchStatus::Cancelled; return r; };
     if(cancel && cancel->load()) return cancelled();
     const auto& history=board.getHistory();
@@ -57,7 +59,6 @@ SearchResult AIEngine::think(const Board& board,int timeLimitMs,const std::atomi
         return {block,defendedScore,1,tacticalNodes,SearchReason::ForcedDefense,SearchStatus::Move};
     }
     if(options.hybridTactics && options.vcf) {
-        const auto total=std::chrono::milliseconds(std::max(1,timeLimitMs));
         const auto tactics=threatSearcher_.run(board,current,options.vcfMaxAttackMoves,
                       options.vcfWorkUnits,start+total/4,cancel);
         if(cancel && cancel->load()) return cancelled();
@@ -69,7 +70,7 @@ SearchResult AIEngine::think(const Board& board,int timeLimitMs,const std::atomi
             result.threatWork=tactics.work;
             return result;
         }
-        const RootSearchPlan plan{start+total,tactics.defenses};
+        const RootSearchPlan plan{deadline,tactics.defenses};
         auto result=searcher_.search(board,current,timeLimitMs,cancel,options,&plan);
         result.nodes+=tacticalNodes+tactics.nodes;
         result.threatNodes=tactics.nodes;
@@ -81,27 +82,48 @@ SearchResult AIEngine::think(const Board& board,int timeLimitMs,const std::atomi
         }
         return result;
     }
-    int elapsed=static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());
-    int remaining=std::max(1,timeLimitMs-elapsed);
+    ThreatResult extra;
+    long long threatMicros=0;
+    if((options.proveAttack || options.filterDefense) && options.threatMs>0) {
+        const auto stageStart=std::chrono::steady_clock::now();
+        const auto stop=std::min(start+total/4,stageStart+std::chrono::milliseconds(options.threatMs));
+        extra=threatSearcher_.run(board,current,6,options.vcfWorkUnits,stop,cancel,options.proveAttack,options.filterDefense);
+        const auto finish=std::chrono::steady_clock::now();
+        threatMicros=std::chrono::duration_cast<std::chrono::microseconds>(finish-stageStart).count();
+        if(cancel && cancel->load()) return cancelled();
+        // 防守集合先独立验完；进攻证明耗尽剩余预算不能推翻已有的防守结论。
+        if(finish>=stop) { extra.win={}; extra.matePlies=0; }
+        if(extra.win.isValid()) {
+            SearchResult r{extra.win,SearchScore::Mate-extra.matePlies,0,tacticalNodes+extra.nodes,
+                           SearchReason::ThreatProof,SearchStatus::Move};
+            r.provenPlies=extra.matePlies; r.threatNodes=extra.nodes; r.threatWork=extra.work;
+            r.threatMicros=threatMicros;
+            return r;
+        }
+    }
+    const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
     if(options.vcf && remaining>0) {
         VCFOptions vcfOptions;
         vcfOptions.maxAttackMoves=options.vcfMaxAttackMoves;
         vcfOptions.maxWorkUnits=options.vcfWorkUnits;
-        vcfOptions.timeBudgetMs=std::min(options.vcfTimeBudgetMs,remaining);
+        vcfOptions.timeBudgetMs=std::min(options.vcfTimeBudgetMs,static_cast<int>(remaining));
         VCFResult vcf=vcfSearcher_.find(board,current,vcfOptions,cancel);
         if(vcf.status==VCFStatus::Proven && vcf.move.isValid()) {
             SearchResult result{vcf.move,SearchScore::Mate-vcf.attackMoves,vcf.attackMoves,
                                 tacticalNodes+vcf.nodes,SearchReason::VCFProof,SearchStatus::Move};
             result.vcfNodes=vcf.nodes;
             result.vcfWorkUnits=vcf.workUnits;
+            result.nodes+=extra.nodes; result.threatNodes=extra.nodes; result.threatWork=extra.work;
+            result.threatMicros=threatMicros;
             return result;
         }
         if(cancel && cancel->load()) return cancelled();
-        elapsed=static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());
-        remaining=std::max(1,timeLimitMs-elapsed);
     }
-    SearchResult result=searcher_.search(board,current,remaining,cancel,options);
-    result.nodes+=tacticalNodes;
+    const RootSearchPlan plan{deadline,extra.defenses};
+    SearchResult result=searcher_.search(board,current,timeLimitMs,cancel,options,&plan);
+    result.nodes+=tacticalNodes+extra.nodes;
+    result.threatNodes=extra.nodes; result.threatWork=extra.work; result.threatMicros=threatMicros;
+    result.threatRestricted=extra.defenses.any();
     if(threatCount>1 && result.status==SearchStatus::Move) {
         result.score=-SearchScore::Mate+2; result.reason=SearchReason::MultipleThreatLoss;
     }
