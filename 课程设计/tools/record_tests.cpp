@@ -24,17 +24,17 @@ size_t fileCount(const fs::path& dir) {
 
 int main() {
     try {
-        const fs::path dir=fs::temp_directory_path()/"gomoku-record-tests";
+        const fs::path dir=fs::temp_directory_path()/fs::u8path(u8"gomoku-record-tests-中文路径");
         std::error_code ec;
         fs::remove_all(dir,ec);
 
         GameRecordWriter empty;
-        empty.begin(dir.string(),"mode=test");
+        empty.begin(dir,"mode=test");
         empty.finish("reset");
         require(empty.path().empty() && fileCount(dir)==0,"empty game must not create a file");
 
         GameRecordWriter w;
-        w.begin(dir.string(),"mode=test budget_ms=100");
+        w.begin(dir,"mode=test budget_ms=100");
         w.addMove(1,mv(7,7,Stone::Black));
         RecordMove ai=mv(8,8,Stone::White,"ai");
         ai.elapsedMs=97; ai.depth=5; ai.nodes=1234; ai.score=-40; ai.reason="normal"; ai.status="move";
@@ -65,10 +65,14 @@ int main() {
         require(replayRecord(rec,4,replay,err) && replay.getHistory().size()==1,"replay to undo");
 
         GameRecordWriter second;
-        second.begin(dir.string(),"mode=test");
+        second.begin(dir,"mode=test");
         second.addMove(1,mv(7,7,Stone::Black));
         second.finish("exit");
         require(!second.path().empty() && second.path()!=w.path() && fileCount(dir)==2,"same-second games need distinct files");
+        GameRecordWriter blocked;
+        blocked.begin(w.path()/"records","mode=test");
+        blocked.addMove(1,mv(7,7,Stone::Black));
+        require(blocked.failed() && blocked.path().empty(),"不可写目录应报告失败而不抛异常");
 
         const std::string head="gomoku-record 1\nmeta x=1\n";
         GameRecord bad;

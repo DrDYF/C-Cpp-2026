@@ -1,0 +1,22 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "五子棋：运行或调试 gobang",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/vscode/gobang.exe",
+            "cwd": "${workspaceFolder}/build/vscode",
+            "args": [],
+            "MIMode": "gdb",
+            "targetArchitecture": "x64",
+            "miDebuggerPath": "gdb.exe",
+            "miDebuggerArgs": "--cd=\"${workspaceFolder}/build/vscode\"",
+            "customLaunchSetupCommands": [
+                { "text": "-file-exec-and-symbols gobang.exe", "description": "从构建目录加载程序，避免 GDB 调试协议误读中文路径" }
+            ],
+            "preLaunchTask": "五子棋：构建游戏",
+            "externalConsole": true
+        }
+    ]
+}

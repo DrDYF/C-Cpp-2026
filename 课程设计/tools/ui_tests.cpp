@@ -26,6 +26,16 @@ struct AppTestAccess {
         require(app.panel_.handleInput({static_cast<float>(Theme::getSidebarX()+20),static_cast<float>(355+row*35)},true),"mode click consumed");
         app.processInput();
     }
+    static void clickCenter(App& app) {
+        const auto pos=Theme::boardToScreen(7,7);
+        // raylib 5.5 的回放编号与 rcore.c 的 INPUT_MOUSE_* 枚举一致。
+        constexpr unsigned mouseUp=5,mouseDown=6,mousePosition=7;
+        PlayAutomationEvent({0,mousePosition,{int(pos.x),int(pos.y)}});
+        PlayAutomationEvent({0,mouseDown,{MOUSE_LEFT_BUTTON}});
+        app.processInput();
+        PlayAutomationEvent({0,mouseUp,{MOUSE_LEFT_BUTTON}});
+        require(app.board_.getHistory().size()==1 && app.board_.at({7,7})==Stone::Black,"首击未落子");
+    }
     static void run(App& app) {
         int x=Theme::getSidebarX();
         // A render pass must never create a second click event.
@@ -34,8 +44,15 @@ struct AppTestAccess {
         require(app.panel_.shouldUndo(),"undo event missing");
         require(!app.panel_.shouldUndo(),"duplicate undo event");
         app.render(); require(!app.panel_.shouldUndo(),"draw created undo event");
-        app.handlePlayerMove(Point(7,7));
-        require(app.board_.getHistory().size()==1,"human black opening");
+        clickCenter(app);
+        waitFor(app,2);
+        require(!app.record_.failed() && std::filesystem::is_regular_file(app.record_.path()),"首回合棋谱缺失");
+        const auto blocker=app.record_.path();
+        app.resetGame();
+        app.record_.begin(blocker/"records","mode=test");
+        clickCenter(app);
+        waitFor(app,2);
+        require(app.record_.failed(),"存谱失败仍应完成首回合");
         select(app,GameMode::PVE_WHITE);
         require(app.board_.getHistory().empty(),"mode change must reset");
         waitFor(app,1);

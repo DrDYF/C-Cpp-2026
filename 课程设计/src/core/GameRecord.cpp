@@ -64,9 +64,9 @@ bool parseRecord(std::istream& in,GameRecord& record,std::string& error) {
     return true;
 }
 
-bool loadRecord(const std::string& path,GameRecord& record,std::string& error) {
+bool loadRecord(const std::filesystem::path& path,GameRecord& record,std::string& error) {
     std::ifstream in(path);
-    if(!in) { error="cannot open "+path; return false; }
+    if(!in) { error="cannot open "+path.u8string(); return false; }
     return parseRecord(in,record,error);
 }
 
@@ -86,10 +86,10 @@ bool replayRecord(const GameRecord& record,int uptoSeq,Board& board,std::string&
     return true;
 }
 
-void GameRecordWriter::begin(const std::string& directory,const std::string& meta) {
+void GameRecordWriter::begin(const std::filesystem::path& directory,const std::string& meta) {
     if(out_.is_open()) out_.close();
     directory_=directory; meta_=meta; path_.clear();
-    seq_=0; active_=true; failed_=false;
+    seq_=0; active_=true; failed_=directory.empty();
 }
 
 bool GameRecordWriter::ensureOpen() {
@@ -97,12 +97,15 @@ bool GameRecordWriter::ensureOpen() {
     if(out_.is_open()) return true;
     namespace fs=std::filesystem;
     std::error_code ec;
-    fs::create_directories(fs::path(directory_),ec);
-    const std::string base=directory_+"/"+localStamp("%Y%m%d-%H%M%S");
-    std::string candidate;
+    fs::create_directories(directory_,ec);
+    if(ec) { failed_=true; return false; }
+    const auto stamp=localStamp("%Y%m%d-%H%M%S");
+    fs::path candidate;
     for(int i=0;i<1000;++i) {
-        candidate=base+(i?"-"+std::to_string(i):"")+".txt";
-        if(!fs::exists(fs::path(candidate),ec)) break;
+        candidate=directory_/(stamp+(i?"-"+std::to_string(i):"")+".txt");
+        const bool taken=fs::exists(candidate,ec);
+        if(ec || (taken && i==999)) { failed_=true; return false; }
+        if(!taken) break;
     }
     out_.open(candidate,std::ios::out|std::ios::trunc);
     if(!out_) { failed_=true; return false; }

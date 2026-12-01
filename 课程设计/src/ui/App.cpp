@@ -1,4 +1,5 @@
 #include "App.h"
+#include "RecordDirectory.h"
 #include "Policy.h"
 #include "Theme.h"
 #include "UIText.h"
@@ -45,7 +46,7 @@ void App::invalidateSearch() {
 }
 void App::startRecord() {
     const bool humanBlack=gameMode_==GameMode::PVE_BLACK;
-    record_.begin(std::string(GetApplicationDirectory())+"records",
+    record_.begin(recordDirectory(),
                   std::string("mode=")+(humanBlack?"pve_black":"pve_white")+" human="+(humanBlack?"B":"W")+
                   " budget_ms="+std::to_string(aiBudgetMs_)+" engine=challenge"+
                   " depth_cap="+std::to_string(searchOptions_.maxDepth)+

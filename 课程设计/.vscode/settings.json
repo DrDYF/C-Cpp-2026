@@ -1,0 +1,4 @@
+{
+    "C_Cpp.debugShortcut": false,
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/vscode/compile_commands.json"
+}

@@ -1,5 +1,6 @@
 #pragma once
 #include "Board.h"
+#include <filesystem>
 #include <fstream>
 #include <iosfwd>
 #include <string>
@@ -37,24 +38,25 @@ struct GameRecord {
 };
 
 bool parseRecord(std::istream& in,GameRecord& record,std::string& error);
-bool loadRecord(const std::string& path,GameRecord& record,std::string& error);
+bool loadRecord(const std::filesystem::path& path,GameRecord& record,std::string& error);
 // 依次应用 seq<=uptoSeq 的事件（uptoSeq<0 表示全部），并校验手数、执方与落子合法性。
 bool replayRecord(const GameRecord& record,int uptoSeq,Board& board,std::string& error);
 
 class GameRecordWriter {
 public:
     // 开始新的一局；文件在第一条事件时才创建，空局不留文件。
-    void begin(const std::string& directory,const std::string& meta);
+    void begin(const std::filesystem::path& directory,const std::string& meta);
     void addMove(int ply,const RecordMove& move);
     void addUndo(int count);
     // reason 为空时只关闭文件，不写 end 行。
     void finish(const char* reason);
     bool failed() const { return failed_; }
-    const std::string& path() const { return path_; }
+    const std::filesystem::path& path() const { return path_; }
 private:
     bool ensureOpen();
     void writeLine(const std::string& line);
-    std::string directory_, meta_, path_;
+    std::filesystem::path directory_, path_;
+    std::string meta_;
     std::ofstream out_;
     int seq_=0;
     bool active_=false, failed_=false;

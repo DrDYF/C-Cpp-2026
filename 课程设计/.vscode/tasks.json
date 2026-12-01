@@ -1,0 +1,33 @@
+{
+    "version": "2.0.0",
+    "options": { "cwd": "${workspaceFolder}" },
+    "tasks": [
+        {
+            "label": "五子棋：配置",
+            "type": "process",
+            "command": "cmake",
+            "args": ["-S", ".", "-B", "build/vscode", "-G", "Ninja",
+                     "-DCMAKE_C_COMPILER=gcc", "-DCMAKE_CXX_COMPILER=g++",
+                     "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                     "-DBUILD_TESTING=OFF"],
+            "problemMatcher": []
+        },
+        {
+            "label": "五子棋：构建游戏",
+            "type": "process",
+            "dependsOn": "五子棋：配置",
+            "command": "cmake",
+            "args": ["--build", "build/vscode", "--target", "gobang", "--parallel"],
+            "problemMatcher": "$gcc",
+            "group": { "kind": "build", "isDefault": true }
+        },
+        {
+            "label": "五子棋：运行游戏",
+            "type": "process",
+            "dependsOn": "五子棋：构建游戏",
+            "command": "${workspaceFolder}/build/vscode/gobang.exe",
+            "options": { "cwd": "${workspaceFolder}/build/vscode" },
+            "problemMatcher": []
+        }
+    ]
+}
