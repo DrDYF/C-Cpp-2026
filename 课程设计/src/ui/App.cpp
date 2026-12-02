@@ -18,9 +18,16 @@ SearchOptions classicOptions() {
 
 App::App(int aiBudgetMs):aiBudgetMs_(aiBudgetMs),searchOptions_(classicOptions()) {
     InitWindow(Theme::WINDOW_WIDTH,Theme::WINDOW_HEIGHT,"五子棋 Gomoku");
-    if(!UIText::load()) { CloseWindow(); throw std::runtime_error("Chinese UI font not found"); }
-    SetTargetFPS(60);
-    startRecord();
+    if(!IsWindowReady()) throw std::runtime_error("无法初始化窗口，请检查桌面显示环境和 OpenGL 驱动。");
+    try {
+        if(!UIText::load()) throw std::runtime_error("无法加载中文字体，请确认程序旁的 assets/fonts/Font.ttf 完整。");
+        SetTargetFPS(60);
+        startRecord();
+    } catch(...) {
+        UIText::unload();
+        CloseWindow();
+        throw;
+    }
 }
 App::~App() {
     invalidateSearch();

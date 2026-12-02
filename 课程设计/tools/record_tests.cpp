@@ -1,4 +1,5 @@
 #include "core/GameRecord.h"
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <sstream>
@@ -24,9 +25,11 @@ size_t fileCount(const fs::path& dir) {
 
 int main() {
     try {
-        const fs::path dir=fs::temp_directory_path()/fs::u8path(u8"gomoku-record-tests-中文路径");
+        const auto id=std::chrono::steady_clock::now().time_since_epoch().count();
+        const fs::path dir=fs::temp_directory_path()/fs::u8path(u8"gomoku-record-tests-中文路径-"+std::to_string(id));
         std::error_code ec;
-        fs::remove_all(dir,ec);
+        // 各编译器的回归可能同时执行，不使用旧目录或删除其他运行的棋谱。
+        require(fs::create_directory(dir,ec) && !ec,"cannot create unique test directory");
 
         GameRecordWriter empty;
         empty.begin(dir,"mode=test");
@@ -88,7 +91,9 @@ int main() {
         require(parses(head+"move 1 1 7 7 B human 0 0 0 0 none none\nmove 2 2 7 7 W human 0 0 0 0 none none\n",bad,err) &&
                 !replayRecord(bad,-1,replay,err),"occupied point");
 
-        fs::remove_all(dir,ec);
+        fs::remove(w.path(),ec);
+        fs::remove(second.path(),ec);
+        fs::remove(dir,ec);
         std::cout<<"Record write, parse, undo/reset distinction and replay regressions passed\n";
         return 0;
     } catch(const std::exception& e) {

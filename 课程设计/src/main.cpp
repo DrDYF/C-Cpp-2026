@@ -1,5 +1,8 @@
 #include "ui/App.h"
+#include "ui/Platform.h"
 #include <charconv>
+#include <cstdio>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <string_view>
@@ -13,8 +16,16 @@ int main(int argc, char** argv) {
         valid=parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() &&
               seconds>0 && seconds<=std::numeric_limits<int>::max()/1000;
     }
-    if(!valid) return 2;
-    auto app=std::make_unique<App>(seconds*1000);
-    app->run();
-    return 0;
+    if(!valid) {
+        std::fprintf(stderr,"用法：gobang [--think-seconds 正整数]\n");
+        return 2;
+    }
+    try {
+        auto app=std::make_unique<App>(seconds*1000);
+        app->run();
+        return 0;
+    } catch(const std::exception& error) {
+        platform::reportError(error.what());
+        return 1;
+    }
 }
