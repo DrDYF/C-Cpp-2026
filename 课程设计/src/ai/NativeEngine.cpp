@@ -1,7 +1,8 @@
 #include "NativeEngine.h"
+#include "ai/WorkerProtocol.h"
 #include <algorithm>
-#include <charconv>
-#include <sstream>
+#include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -58,64 +59,23 @@ void check(Clock::time_point deadline,const std::atomic<bool>* cancel,const char
     if(Clock::now()>=deadline) throw std::runtime_error(timeout);
 }
 
-constexpr std::string_view resultPrefix="MESSAGE local ";
-constexpr std::string_view rootPrefix="MESSAGE root ";
 constexpr char initializationTimeout[]="AI initialization deadline exceeded";
 constexpr char searchTimeout[]="AI search deadline exceeded";
 
-void statistics(const std::string& line,SearchResult& result) {
-    std::istringstream fields(line.substr(resultPrefix.size()));
-    std::string reason;
-    if(!(fields>>result.depth>>result.nodes>>result.elapsedMs>>reason>>result.score>>result.provenPlies)
-       || !(fields>>std::ws).eof())
-        throw std::runtime_error("Invalid neural-defense statistics");
-
-    for(auto r:{SearchReason::Normal,SearchReason::Opening,SearchReason::ImmediateWin,
-                SearchReason::ForcedDefense,SearchReason::MultipleThreatLoss,SearchReason::Fallback,
-                SearchReason::VCFProof,SearchReason::ThreatProof}) {
-        if(reason==searchReasonName(r)) {
-            result.reason=r;
-            return;
-        }
-    }
-    throw std::runtime_error("Unknown neural-defense search reason");
-}
-
-struct RootProgressReader {
-    const std::function<void(Point,int)>& progress;
-    int depth=0;
-    bool cleared=false;
-
-    void read(const Board& board,const std::string& line) {
-        std::istringstream fields(line.substr(rootPrefix.size()));
-        Point p;
-        int newDepth=0;
-        if(!(fields>>p.x>>p.y>>newDepth) || !(fields>>std::ws).eof() || newDepth<depth || newDepth>60 ||
-           (p.isValid() ? board.at(p)!=Stone::Empty : p!=Point{}))
-            throw std::runtime_error("Invalid neural-defense root progress");
-        depth=newDepth;
-        cleared=!p.isValid();
-        if(progress) progress(p,depth);
-    }
-
-    ~RootProgressReader() {
-
-        if(progress && !cleared) {
-            try { progress({},depth); } catch(...) {}
-        }
-    }
-};
-}
+} // namespace
 
 struct NativeEngine::Process {
     Handle process,input,output,job;
-    std::string buffer;
 
     bool running() const { return process.value && WaitForSingleObject(process.value,0)==WAIT_TIMEOUT; }
 
     ~Process() {
 
-        if(running()) TerminateProcess(process.value,1);
+        if (process.value) {
+            if (running()) TerminateProcess(process.value,1);
+            // TerminateProcess 是异步的；等进程真正退出，镜像解锁后调用方才能删文件。
+            WaitForSingleObject(process.value,5000);
+        }
     }
 
     void start(const std::filesystem::path& directory) {
@@ -161,34 +121,47 @@ struct NativeEngine::Process {
         require(ResumeThread(thread.value)!=DWORD(-1),"Cannot resume native AI");
     }
 
-    void send(const std::string& text) {
-        DWORD written=0;
-        require(WriteFile(input.value,text.data(),static_cast<DWORD>(text.size()),&written,nullptr),
-                "AI command failed");
-        if(written!=text.size()) throw std::runtime_error("Incomplete AI command");
+    void writeAll(const void* data,std::size_t bytes) {
+        const auto* cursor=static_cast<const char*>(data);
+        while(bytes) {
+            DWORD written=0;
+            const auto chunk=static_cast<DWORD>(std::min<std::size_t>(bytes,1u<<20));
+            require(WriteFile(input.value,cursor,chunk,&written,nullptr),"AI command failed");
+            if(!written) throw std::runtime_error("Incomplete AI command");
+            cursor+=written;
+            bytes-=written;
+        }
     }
 
-    std::string line(Clock::time_point deadline,const std::atomic<bool>* cancel,const char* timeout) {
-        for(;;) {
+    void sendRequest(const ai::worker::Request& request) {
+        writeAll(&request,sizeof(request));
+    }
+
+    ai::worker::Reply readReply(Clock::time_point deadline,const std::atomic<bool>* cancel,const char* timeout) {
+        ai::worker::Reply reply{};
+        readExact(&reply,sizeof(reply),deadline,cancel,timeout);
+        if(reply.magic!=ai::worker::Magic) throw std::runtime_error("AI protocol magic mismatch");
+        return reply;
+    }
+
+private:
+    void readExact(void* data,std::size_t bytes,Clock::time_point deadline,
+                   const std::atomic<bool>* cancel,const char* timeout) {
+        auto* cursor=static_cast<char*>(data);
+        while(bytes) {
             check(deadline,cancel,timeout);
-            const auto end=buffer.find('\n');
-            if(end!=std::string::npos) {
-                auto text=buffer.substr(0,end);
-                buffer.erase(0,end+1);
-                if(!text.empty() && text.back()=='\r') text.pop_back();
-                return text;
-            }
             DWORD available=0;
             require(PeekNamedPipe(output.value,nullptr,0,nullptr,&available,nullptr),"AI process closed");
-            if(available) {
-                char chunk[4096];
-                DWORD count=0;
-                require(ReadFile(output.value,chunk,std::min<DWORD>(available,sizeof(chunk)),&count,nullptr),
-                        "AI response failed");
-                if(!count) throw std::runtime_error("AI process closed");
-                buffer.append(chunk,count);
-                if(buffer.size()>1024*1024) throw std::runtime_error("AI response too long");
-            } else std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            if(!available) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
+            DWORD count=0;
+            const auto chunk=static_cast<DWORD>(std::min<std::size_t>(bytes,available));
+            require(ReadFile(output.value,cursor,chunk,&count,nullptr),"AI response failed");
+            if(!count) throw std::runtime_error("AI process closed");
+            cursor+=count;
+            bytes-=count;
         }
     }
 };
@@ -204,14 +177,17 @@ void NativeEngine::ensureReady(Clock::time_point deadline,const std::atomic<bool
     previous_.clear();
     auto candidate=std::make_unique<Process>();
     candidate->start(workerDirectory_);
-    candidate->send("START 15\n");
-    for(;;) {
-        const auto reply=candidate->line(deadline,cancel,initializationTimeout);
-        if(reply=="OK") break;
-        if(reply.rfind("MESSAGE",0)!=0)
-            throw std::runtime_error("AI initialization failed: "+reply);
-    }
-    candidate->send("INFO rule 0\nINFO thread_num 1\n");
+    ai::worker::Request request{};
+    request.magic=ai::worker::Magic;
+    request.version=ai::worker::Version;
+    request.command=ai::worker::Command::Start;
+    request.boardSize=static_cast<uint8_t>(BoardConst::SIZE);
+    request.rule=0;
+    request.threads=1;
+    candidate->sendRequest(request);
+    const auto reply=candidate->readReply(deadline,cancel,initializationTimeout);
+    if(reply.type!=ai::worker::ReplyType::Ready || reply.status!=1)
+        throw std::runtime_error("AI initialization failed");
     check(deadline,cancel,initializationTimeout);
     process_=std::move(candidate);
 }
@@ -228,7 +204,6 @@ bool NativeEngine::prepare(const std::atomic<bool>* cancel) {
 
 SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atomic<bool>* cancel,
                                  const std::function<void(Point,int)>& progress) {
-    RootProgressReader rootProgress{progress};
     SearchResult result;
     if(budgetMs<=0) throw std::invalid_argument("AI think budget must be positive");
     const auto deadline=Clock::now()+std::chrono::milliseconds(budgetMs);
@@ -244,49 +219,69 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
             !std::equal(previous_.begin(),previous_.end(),history.begin()))) process_.reset();
         ensureReady(deadline,cancel);
 
-        std::ostringstream command;
-        command<<"INFO ui_root_progress "<<(progress?1:0)<<'\n';
-        if(history.empty()) command<<"BEGIN\n";
-        else {
-            command<<"BOARD\n";
-            for(std::size_t i=0;i<history.size();++i)
-                command<<history[i].x<<','<<history[i].y<<','<<(i%2==history.size()%2?1:2)<<'\n';
-            command<<"DONE\n";
-        }
         check(deadline,cancel,searchTimeout);
         // 为子进程回包留余量，宿主仍按整手预算截止。
         const auto remaining=std::chrono::ceil<std::chrono::milliseconds>(deadline-Clock::now()).count();
         const auto reserve=std::min<long long>(750,budgetMs/10);
-        const auto request=std::max<long long>(1,remaining-reserve);
-        process_->send("INFO timeout_turn "+std::to_string(request)+'\n'+command.str());
+        const auto requestBudget=std::max<long long>(1,remaining-reserve);
 
-        bool receivedStats=false;
+        ai::worker::Request request{};
+        request.magic=ai::worker::Magic;
+        request.version=ai::worker::Version;
+        request.command=ai::worker::Command::Search;
+        request.boardSize=static_cast<uint8_t>(BoardConst::SIZE);
+        request.rule=0;
+        request.threads=1;
+        request.rootProgress=progress?1:0;
+        request.moveCount=static_cast<uint16_t>(history.size());
+        request.budgetMs=static_cast<int32_t>(requestBudget);
+        for(std::size_t i=0;i<history.size();++i)
+            request.moves[i]={static_cast<int8_t>(history[i].x),
+                              static_cast<int8_t>(history[i].y),
+                              static_cast<uint8_t>(i%2==0?Stone::Black:Stone::White)};
+        process_->sendRequest(request);
+
+        const auto fail=[&](std::string_view message) {
+            std::fprintf(stderr,"neural-defense: %.*s\n",static_cast<int>(message.size()),message.data());
+            process_.reset();
+            result.status=SearchStatus::Error;
+            return result;
+        };
+
+        int lastDepth=0;
         for(;;) {
-            const auto reply=process_->line(deadline,cancel,searchTimeout);
-            if(reply.compare(0,rootPrefix.size(),rootPrefix)==0) {
-                rootProgress.read(board,reply);
+            const auto reply=process_->readReply(deadline,cancel,searchTimeout);
+            if(reply.type==ai::worker::ReplyType::Progress) {
+                const Point p(reply.x,reply.y);
+                if(reply.depth<lastDepth || reply.depth>60 ||
+                   (p.isValid() ? board.at(p)!=Stone::Empty : p!=Point{}))
+                    return fail("Invalid AI root progress");
+                lastDepth=reply.depth;
+                if(progress) progress(p,reply.depth);
                 continue;
             }
-            if(reply.compare(0,resultPrefix.size(),resultPrefix)==0) {
-                statistics(reply,result);
-                receivedStats=true;
-                continue;
-            }
-            if(reply.rfind("MESSAGE",0)==0) continue;
+            if(reply.type==ai::worker::ReplyType::Error)
+                return fail(std::string_view(reply.error,strnlen(reply.error,sizeof(reply.error))));
+            if(reply.type!=ai::worker::ReplyType::Result)
+                return fail("Unexpected AI reply");
+            if(reply.status!=static_cast<uint8_t>(SearchStatus::Move))
+                return fail("AI returned no legal move");
+            if(reply.reason>static_cast<uint8_t>(SearchReason::ThreatProof))
+                return fail("Unknown AI search reason");
 
-            const auto comma=reply.find(',');
-            if(comma==std::string::npos) throw std::runtime_error("AI response: "+reply);
-            int x=-1,y=-1;
-            const auto a=std::from_chars(reply.data(),reply.data()+comma,x);
-            const auto b=std::from_chars(reply.data()+comma+1,reply.data()+reply.size(),y);
-            const Point p(x,y);
-            if(a.ec!=std::errc{} || a.ptr!=reply.data()+comma || b.ec!=std::errc{} ||
-               b.ptr!=reply.data()+reply.size() || !p.isValid() || board.at(p)!=Stone::Empty)
-                throw std::runtime_error("AI returned an illegal move");
-            if(!receivedStats) throw std::runtime_error("Missing neural-defense statistics");
+            const Point p(reply.x,reply.y);
+            if(!p.isValid() || board.at(p)!=Stone::Empty)
+                return fail("AI returned an illegal move");
             check(deadline,cancel,searchTimeout);
+
             result.move=p;
             result.status=SearchStatus::Move;
+            result.depth=reply.depth;
+            result.nodes=reply.nodes;
+            result.elapsedMs=reply.elapsedMs;
+            result.score=reply.score;
+            result.provenPlies=reply.provenPlies;
+            result.reason=static_cast<SearchReason>(reply.reason);
             previous_=history;
             previous_.push_back(p);
             return result;
@@ -295,8 +290,14 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
         process_.reset();
         result.status=SearchStatus::Cancelled;
         return result;
+    } catch(const std::exception& error) {
+        std::fprintf(stderr,"neural-defense: %s\n",error.what());
+        process_.reset();
+        result.status=SearchStatus::Error;
+        return result;
     } catch(...) {
         process_.reset();
-        throw;
+        result.status=SearchStatus::Error;
+        return result;
     }
 }

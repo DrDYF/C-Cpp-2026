@@ -1,5 +1,4 @@
 #include "Evaluator.h"
-#include <cassert>
 
 namespace {
 constexpr auto& dirs=Board::LandingDirections;
@@ -112,7 +111,7 @@ const MoveAnalysis& Evaluator::analyzeMove(const Board& board,Point p) {
     return analyzeEmptySynced(board,p);
 }
 const MoveAnalysis& Evaluator::analyzeEmptySynced(const Board& board,Point p) {
-    const int index=p.y*15+p.x;
+    const int index=pointToId(p);
     if(moveValid_[index]==0xF) return moveAnalysis_[index];
     for(int d=0;d<4;++d) {
         if(!(moveValid_[index]&(1u<<d))) {
@@ -135,7 +134,7 @@ std::vector<Point> Evaluator::collectCandidateScores(const Board& board,std::arr
     if(candidates.empty()) return candidates;
     syncMoveCache(board);
     for(Point move:candidates) {
-        assert(board.at(move)==Stone::Empty);
+        if(board.at(move)!=Stone::Empty) continue;
         const auto& analysis=analyzeEmptySynced(board,move);
         scores[move.y*15+move.x]={analysis[0].score,analysis[1].score};
     }

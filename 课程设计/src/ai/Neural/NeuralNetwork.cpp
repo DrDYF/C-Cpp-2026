@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 
 namespace {
 
@@ -46,8 +47,15 @@ struct QuantizedWeightLoader : WeightLoader<quantized::Weight>
                 sizeof(w->feature_dwconv_weight));
         in.read(reinterpret_cast<char *>(&w->feature_dwconv_bias[0]),
                 sizeof(w->feature_dwconv_bias));
-        for (int headIdx = 0; headIdx < NumHeadBucket; headIdx++)
+        // Rapfi 权重文件每个 head 先放 40,256 字节 policy 输入层，再放 value 层，
+        // 最后放 112 字节 policy 输出层；正式版不做 policy，直接跳过这些字节。
+        constexpr std::streamsize PolicyInputBytes = 40256;
+        constexpr std::streamsize PolicyOutputBytes = 112;
+        for (int headIdx = 0; headIdx < NumHeadBucket; headIdx++) {
+            in.ignore(PolicyInputBytes);
             in.read(reinterpret_cast<char *>(&w->buckets[headIdx]), sizeof(w->buckets[headIdx]));
+            in.ignore(PolicyOutputBytes);
+        }
 
         if (in && in.peek() == std::ios::traits_type::eof()) {
             preprocess(*w);
@@ -111,15 +119,6 @@ struct QuantizedWeightLoader : WeightLoader<quantized::Weight>
     {
         for (int bucketIdx = 0; bucketIdx < NumHeadBucket; bucketIdx++) {
             auto &b = w.buckets[bucketIdx];
-            simd::preprocessLinear<PolicyDim * 2, FeatureDim>(b.policy_pwconv_layer_l1.weight);
-            simd::preprocessDynamicWeightLinear<PolicyPWConvDim,
-                                                PolicyDim,
-                                                int16_t,
-                                                PolicyDim * 2,
-                                                0>(b.policy_pwconv_layer_l2.weight,
-                                                   b.policy_pwconv_layer_l2.bias);
-            simd::preprocessLinear<PolicyPWConvDim * PolicyDim + PolicyPWConvDim, PolicyDim * 2>(
-                b.policy_pwconv_layer_l2.weight);
             preprocess(b.value_corner);
             preprocess(b.value_edge);
             preprocess(b.value_center);
@@ -249,8 +248,6 @@ void Accumulator::initIndexTable()
 
 
     auto get_boarder_encoding = [=](int left, int right) -> uint32_t {
-        assert(0 <= left && left <= half);
-        assert(0 <= right && right <= half);
 
         if (left == half && right == half)
             return 0;
@@ -301,10 +298,6 @@ void Accumulator::initIndexTable()
 
             idxs[3] = get_boarder_encoding(std::min(distx0, disty0), std::min(distx1, disty1));
 
-            assert(idxs[0] < ShapeNum);
-            assert(idxs[1] < ShapeNum);
-            assert(idxs[2] < ShapeNum);
-            assert(idxs[3] < ShapeNum);
         }
 }
 
@@ -414,7 +407,6 @@ void Accumulator::clear(const Weight &w)
 
 void Accumulator::move(const Weight &w, Color pieceColor, int x, int y)
 {
-    assert(pieceColor == BLACK || pieceColor == WHITE);
 
 
     const int       innerBoardSizeSqr       = boardSize * boardSize;
@@ -488,7 +480,8 @@ void Accumulator::move(const Weight &w, Color pieceColor, int x, int y)
             uint32_t oldShape     = indexTable[c.oldMapIdx][dir];
             indexTable[newMapIdx] = indexTable[c.oldMapIdx];
             uint32_t newShape = indexTable[newMapIdx][dir] = oldShape + dPower3 * Power3[dist + 5];
-            assert(newShape < ShapeNum);
+            if(oldShape >= ShapeNum || newShape >= ShapeNum)
+                throw std::runtime_error("shape index out of range");
 
             c.oldCodebookIdx = w.mapping_index[c.mappingIdx][oldShape];
             c.newCodebookIdx = w.mapping_index[c.mappingIdx][newShape];
@@ -722,125 +715,6 @@ std::tuple<float, float, float> Accumulator::evaluateValue(const Weight &w)
     return {layer3i32[0] * scale, layer3i32[1] * scale, layer3i32[2] * scale};
 }
 
-void Accumulator::evaluatePolicy(const Weight &w, PolicyBuffer &policyBuffer)
-{
-    const auto &valueSum = valueSumTable[currentVersion];
-    const auto &bucket   = w.buckets[getBucketIndex()];
-
-    alignas(Alignment) int8_t layer0[FeatureDim];
-    simd::crelu<FeatureDim, 256, true>(layer0, valueSum.global.data());
-
-
-    alignas(Alignment) int32_t layer1i32[PolicyDim * 2];
-    alignas(Alignment) int8_t  layer1[PolicyDim * 2];
-    simd::linear<PolicyDim * 2, FeatureDim>(layer1i32,
-                                            layer0,
-                                            bucket.policy_pwconv_layer_l1.weight,
-                                            bucket.policy_pwconv_layer_l1.bias);
-    simd::crelu<PolicyDim * 2, 128>(layer1, layer1i32);
-
-    alignas(Alignment) int32_t layer2i32[PolicyPWConvDim * PolicyDim + PolicyPWConvDim];
-    alignas(Alignment) int16_t pwconvWeighti16[PolicyPWConvDim * PolicyDim];
-    alignas(Alignment) int32_t pwconvBiasi32[PolicyPWConvDim];
-    simd::linear<PolicyPWConvDim * PolicyDim + PolicyPWConvDim, PolicyDim * 2>(
-        layer2i32,
-        layer1,
-        bucket.policy_pwconv_layer_l2.weight,
-        bucket.policy_pwconv_layer_l2.bias);
-    simd::crelu<PolicyPWConvDim * PolicyDim, 1, true>(pwconvWeighti16, layer2i32);
-
-    {
-        typedef Batch<PolicyPWConvDim, int32_t> B;
-        for (int i = 0; i < B::NumBatch; i++) {
-            auto data = I32LS::load(layer2i32 + PolicyPWConvDim * PolicyDim + i * B::RegWidth);
-            data      = I32Op::slli<7>(data);
-            I32LS::store(pwconvBiasi32 + i * B::RegWidth, data);
-        }
-    }
-
-    const int outerVersionIdxBase = currentVersion * outerBoardSize * outerBoardSize;
-    for (int y = 0, innerIdx = 0, outerIdx = outerBoardSize + 1; y < boardSize;
-         y++, outerIdx += 2) {
-        for (int x = 0; x < boardSize; x++, innerIdx++, outerIdx++) {
-            if (!policyBuffer.getComputeFlag(innerIdx))
-                continue;
-
-
-            int mapConvIdx = versionOuterIndexTable[outerVersionIdxBase + outerIdx];
-
-
-            static_assert(PolicyDim <= FeatDWConvDim,
-                          "Assume PolicyDim <= FeatDWConvDim in evaluatePolicy()!");
-            alignas(Alignment) int32_t policyLayer1i32[PolicyPWConvDim];
-            simd::linear<PolicyPWConvDim, PolicyDim, false, true, true>(policyLayer1i32,
-                                                                        mapConv[mapConvIdx].data(),
-                                                                        pwconvWeighti16,
-                                                                        pwconvBiasi32);
-
-
-            typedef Batch<PolicyPWConvDim, float> PWConvB;
-            auto                                  policyAccum = F32Op::setzero();
-            for (int i = 0; i < PWConvB::NumBatch; i++) {
-                auto featI32 = I32LS::load(policyLayer1i32 + i * PWConvB::RegWidth);
-                featI32      = I32Op::max(featI32, I32Op::setzero());
-                auto featF32 = Convert<int32_t, float>::convert1(featI32);
-                auto outputW = F32LS::load(bucket.policy_output_weight + i * PWConvB::RegWidth);
-                policyAccum  = F32Op::fmadd(featF32, outputW, policyAccum);
-            }
-
-            float policy           = F32Op::reduceadd(policyAccum) + bucket.policy_output_bias;
-            policyBuffer(innerIdx) = policy;
-        }
-    }
-}
-
-Evaluator::Evaluator(int                   boardSize,
-                     Rule                  rule,
-                     Numa::NumaNodeId      numaNodeId,
-                     std::filesystem::path blackWeightPath,
-                     std::filesystem::path whiteWeightPath)
-    : Evaluation::Evaluator(boardSize, rule)
-    , weight {nullptr, nullptr}
-{
-    StandardHeaderParserWarpper<QuantizedWeightLoader> loader;
-
-    if (boardSize > 22)
-        throw UnsupportedBoardSizeError(boardSize);
-
-    loader.setHeaderValidator([&](StandardHeader header) -> bool {
-        constexpr uint32_t ArchHash = ArchHashBase
-                                      ^ (((FeatDWConvDim / 8) << 20) | ((ValueDim / 8) << 14)
-                                         | ((PolicyDim / 8) << 8) | (FeatureDim / 8));
-        if (header.archHash != ArchHash)
-            throw IncompatibleWeightFileError("incompatible architecture in weight file.");
-
-        if (!contains(header.supportedRules, rule))
-            throw UnsupportedRuleError(rule);
-
-        if (!contains(header.supportedBoardSizes, boardSize))
-            throw UnsupportedBoardSizeError(boardSize);
-
-        return true;
-    });
-
-    for (const auto &[weightSide, weightPath] : {
-             std::make_pair(BLACK, blackWeightPath),
-             std::make_pair(WHITE, whiteWeightPath),
-         }) {
-        weight[weightSide] = WeightReg.loadWeightFromFile(loader, weightPath, numaNodeId);
-        if (!weight[weightSide])
-            throw std::runtime_error("failed to load nnue weight from "
-                                     + pathToConsoleString(weightPath));
-    }
-
-    accumulator[BLACK] = std::make_unique<Accumulator>(boardSize);
-    accumulator[WHITE] = std::make_unique<Accumulator>(boardSize);
-
-    int numCells = boardSize * boardSize;
-    moveCache[BLACK].reserve(numCells);
-    moveCache[WHITE].reserve(numCells);
-}
-
 Evaluator::~Evaluator()
 {
     if (weight[BLACK])
@@ -857,34 +731,24 @@ void Evaluator::initEmptyBoard()
     accumulator[WHITE]->clear(*weight[WHITE]);
 }
 
-void Evaluator::beforeMove(const Board &board, Pos pos)
+void Evaluator::beforeMove(const NeuralBoard &board, Pos pos)
 {
     addCache(board.sideToMove(), pos.x(), pos.y(), false);
 }
 
-void Evaluator::afterUndo(const Board &board, Pos pos)
+void Evaluator::afterUndo(const NeuralBoard &board, Pos pos)
 {
     addCache(board.sideToMove(), pos.x(), pos.y(), true);
 }
 
-ValueType Evaluator::evaluateValue(const Board &board, AccLevel level)
+ValueType Evaluator::evaluateValue(const NeuralBoard &board, AccLevel level)
 {
-    Color self = board.sideToMove(), oppo = ~self;
-
+    Color self = board.sideToMove();
 
     clearCache(self);
     auto [win, loss, draw] = accumulator[self]->evaluateValue(*weight[self]);
 
     return ValueType(win, loss, draw, true);
-}
-
-void Evaluator::evaluatePolicy(const Board &board, PolicyBuffer &policyBuffer, AccLevel level)
-{
-    Color self = board.sideToMove();
-
-
-    clearCache(self);
-    accumulator[self]->evaluatePolicy(*weight[self], policyBuffer);
 }
 
 void Evaluator::clearCache(Color side)
@@ -920,8 +784,53 @@ void Evaluator::addCache(Color side, int x, int y, bool isUndo)
         else
             moveCache[c].pop_back();
 
-        assert(moveCache[c].size() < boardSize * boardSize);
     }
+}
+
+Evaluator::Evaluator(int                   boardSize,
+                     Rule                  rule,
+                     Numa::NumaNodeId      numaNodeId,
+                     std::filesystem::path blackWeightPath,
+                     std::filesystem::path whiteWeightPath)
+    : Evaluation::Evaluator(boardSize, rule)
+    , weight {nullptr, nullptr}
+{
+    StandardHeaderParserWarpper<QuantizedWeightLoader> loader;
+
+    if (boardSize > 22)
+        throw UnsupportedBoardSizeError(boardSize);
+
+    loader.setHeaderValidator([&](StandardHeader header) -> bool {
+        // Rapfi value-network.bin 的 arch hash；只支持这一种布局。
+        constexpr uint32_t ArchHash = 0x84e275f6;
+        if (header.archHash != ArchHash)
+            throw IncompatibleWeightFileError("incompatible architecture in weight file.");
+
+        if (!contains(header.supportedRules, rule))
+            throw UnsupportedRuleError(rule);
+
+        if (!contains(header.supportedBoardSizes, boardSize))
+            throw UnsupportedBoardSizeError(boardSize);
+
+        return true;
+    });
+
+    for (const auto &[weightSide, weightPath] : {
+             std::make_pair(BLACK, blackWeightPath),
+             std::make_pair(WHITE, whiteWeightPath),
+         }) {
+        weight[weightSide] = WeightReg.loadWeightFromFile(loader, weightPath, numaNodeId);
+        if (!weight[weightSide])
+            throw std::runtime_error("failed to load nnue weight from "
+                                     + pathToConsoleString(weightPath));
+    }
+
+    accumulator[BLACK] = std::make_unique<Accumulator>(boardSize);
+    accumulator[WHITE] = std::make_unique<Accumulator>(boardSize);
+
+    int numCells = boardSize * boardSize;
+    moveCache[BLACK].reserve(numCells);
+    moveCache[WHITE].reserve(numCells);
 }
 
 }
@@ -947,82 +856,14 @@ ValueType::ValueType(float winLogits, float lossLogits, float drawLogits, bool a
     val = Config::winRateToValue(winningRate());
 }
 
-ValueType ValueType::valueOfDrawWinRate(float drawWinRate, float newdrawProb)
-{
-    assert(0 <= drawWinRate && drawWinRate <= 1);
-    assert(newdrawProb <= drawProb);
-
-    float extraDrawRate = drawProb - newdrawProb;
-    float drawWinProb   = extraDrawRate * drawWinRate;
-    float drawLossProb  = extraDrawRate * (1.0f - drawWinRate);
-
-    return ValueType(winProb + drawWinProb, lossProb + drawLossProb, newdrawProb, false);
-}
-
-PolicyBuffer::PolicyBuffer(int boardWidth, int boardHeight)
-    : boardWidth(boardWidth)
-    , bufferSize(boardWidth * boardHeight)
-    , scoreBias(0)
-{
-    std::fill_n(computeFlag, bufferSize, false);
-}
-
-void PolicyBuffer::setComputeFlagForAllCell(const Board &board, bool enabled)
-{
-    FOR_EVERY_POSITION(&board, pos)
-    {
-        setComputeFlag(pos, enabled);
-    }
-}
-
-void PolicyBuffer::setComputeFlagForAllEmptyCell(const Board &board, bool enabled)
-{
-    FOR_EVERY_EMPTY_POS(&board, pos)
-    {
-        setComputeFlag(pos, enabled);
-    }
-}
-
-void PolicyBuffer::setComputeFlagForAllCandidateCell(const Board &board, bool enabled)
-{
-    FOR_EVERY_CAND_POS(&board, pos)
-    {
-        setComputeFlag(pos, enabled);
-    }
-}
-
-void PolicyBuffer::applySoftmax(PolicyType temp)
-{
-
-    PolicyType maxPolicy = std::numeric_limits<PolicyType>::lowest();
-    for (size_t i = 0; i < bufferSize; i++) {
-        if (computeFlag[i] && policy[i] > maxPolicy)
-            maxPolicy = policy[i];
-    }
-
-
-    PolicyType sumPolicy = 0;
-    PolicyType invTemp   = 1.0f / temp;
-    for (size_t i = 0; i < bufferSize; i++) {
-        if (computeFlag[i])
-            sumPolicy += policy[i] = std::exp((policy[i] - maxPolicy) * invTemp);
-    }
-
-
-    PolicyType invSumPolicy = 1 / sumPolicy;
-    for (size_t i = 0; i < bufferSize; i++) {
-        policy[i] *= invSumPolicy;
-    }
-}
-
 Evaluator::Evaluator(int boardSize, Rule rule) : boardSize(boardSize), rule(rule) {}
 
-void Evaluator::syncWithBoard(const Board &board)
+void Evaluator::syncWithBoard(const NeuralBoard &board)
 {
     initEmptyBoard();
 
 
-    Board boardClone {board.size()};
+    NeuralBoard boardClone {board.size()};
     boardClone.newGame(rule);
 
     for (int i = 0; i < board.ply(); i++) {

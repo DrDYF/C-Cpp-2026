@@ -356,6 +356,17 @@ button, input, h1, h2 { letter-spacing: 0; }
   box-shadow: 0 28px 74px #050609c9;
 }
 .modal::backdrop { background: #080b1066; }
+#game-dialog {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+#game-dialog::backdrop {
+  background: #080b1040;
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  backdrop-filter: blur(16px) saturate(120%);
+}
 .modal header { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 38px; }
 .modal header h2 { font-size: 17px; font-weight: 650; }
 .modal header .icon-button { margin-right: -4px; }
@@ -368,6 +379,16 @@ button, input, h1, h2 { letter-spacing: 0; }
 .form input[type="text"] {
   width: 100%; min-height: 40px; padding: 0 10px;
   border-radius: 6px; border: 1px solid #92aabb70; background: #0e182985; color: var(--text);
+}
+#game-name {
+  min-height: 40px; padding: 9px 2px 7px;
+  border: 0; border-bottom: 1px solid #92aabb70; border-radius: 0;
+  background: transparent; color: var(--text);
+}
+#game-name:focus,
+#game-name:focus-visible {
+  outline: none;
+  border-bottom-color: var(--blue);
 }
 .form fieldset { border: 0; padding: 0; margin: 0; }
 .form legend { margin-bottom: 8px; }
@@ -463,9 +484,10 @@ button, input, h1, h2 { letter-spacing: 0; }
 .row-menu .icon { width: 15px; height: 15px; color: var(--muted); }
 .notice {
   position: fixed; bottom: 18px; right: 18px; z-index: 8;
-  max-width: min(380px, calc(100% - 36px)); padding: 10px 13px;
-  color: var(--text); background: #242d39d9; backdrop-filter: blur(9px); border: 1px solid #52626c;
-  border-radius: 6px; box-shadow: 0 10px 25px #070c1196;
+  max-width: min(380px, calc(100% - 36px)); padding: 0;
+  color: var(--text); background: transparent; backdrop-filter: none;
+  border: 0; border-radius: 0; box-shadow: none;
+  text-shadow: 0 2px 10px #05080c, 0 0 2px #05080c;
   font-size: 13px; overflow-wrap: anywhere;
 }
 

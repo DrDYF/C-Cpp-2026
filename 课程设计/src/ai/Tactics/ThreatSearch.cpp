@@ -5,8 +5,6 @@
 namespace {
 constexpr int Side=BoardConst::SIZE;
 constexpr int Cells=Side*Side;
-Point point(int id) { return {id%Side,id/Side}; }
-int idx(Point p) { return p.y*Side+p.x; }
 Stone other(Stone s) { return s==Stone::Black ? Stone::White : Stone::Black; }
 int first(const MoveMask& mask) {
     for(int i=0;i<Cells;++i) if(mask.test(i)) return i;
@@ -100,7 +98,7 @@ int ThreatSearch::afterAttack(Board& b,tactical_detail::WinningPoints& points,St
     const auto win=points.find(attacker);
     if(win.count()>=2) return 3;
     if(win.any()) {
-        const Placement reply(b,points,point(first(win)),defender);
+        const Placement reply(b,points,idToPoint(first(win)),defender);
         Point continuation;
         const int n=reply ? prove(b,points,attacker,attacks-1,continuation) : 0;
         return n ? n+2 : 0;
@@ -115,7 +113,7 @@ int ThreatSearch::afterAttack(Board& b,tactical_detail::WinningPoints& points,St
     int longest=5;
     for(int i=0;i<Cells;++i) if(f.defense.test(i)) {
         if(!tick()) return 0;
-        const Placement reply(b,points,point(i),defender);
+        const Placement reply(b,points,idToPoint(i),defender);
         if(!reply) return 0;
         Point continuation;
         const int n=prove(b,points,attacker,attacks-1,continuation);
@@ -130,7 +128,7 @@ int ThreatSearch::prove(Board& b,tactical_detail::WinningPoints& points,Stone at
     ++result_.nodes;
     const auto own=points.find(attacker);
     if(own.any()) {
-        best=point(first(own));
+        best=idToPoint(first(own));
         return 1;
     }
     if(attacks<2) return 0;
@@ -138,7 +136,7 @@ int ThreatSearch::prove(Board& b,tactical_detail::WinningPoints& points,Stone at
     if(their.count()>1) return 0;
     std::vector<ScoredMove> candidates;
     if(their.any()) {
-        candidates.push_back({point(first(their)),0});
+        candidates.push_back({idToPoint(first(their)),0});
     } else {
         const int side=attacker==Stone::Black ? 0 : 1;
         b.forEachCandidate([&](Point p) {

@@ -1,4 +1,5 @@
 #include "LocalServer.h"
+#include "core/RandomHex.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -8,7 +9,6 @@
 #endif
 #include <winsock2.h>
 #include <windows.h>
-#include <bcrypt.h>
 
 #include <algorithm>
 #include <array>
@@ -73,21 +73,8 @@ bool configureSocket(SOCKET socket) {
 }
 
 std::string makeToken() {
-    std::array<unsigned char, 16> bytes{};
-    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
-                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
-        throw std::runtime_error("Cannot create a local session token");
-
-    static constexpr char Hex[] = "0123456789abcdef";
-    std::string token;
-    token.reserve(bytes.size() * 2);
-    for (const auto byte : bytes) {
-        token.push_back(Hex[byte >> 4]);
-        token.push_back(Hex[byte & 15]);
-    }
-    return token;
+    return randomHex(16);
 }
-
 char lowerAscii(char c) {
     return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c;
 }

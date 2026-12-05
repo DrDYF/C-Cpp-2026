@@ -3,10 +3,12 @@ import { paintSpace } from "./stars.js";
 import { initSkyStreaks } from "./sky-streaks.js";
 
 const $ = (id) => document.getElementById(id);
-const levels = [
+// 首屏 fallback；收到 api/state 的 levels 后由 syncLevels 覆盖。
+let levels = [
   ["入门", "0.5"], ["初级", "3"], ["中级", "7"],
   ["高级", "15"], ["宗师", "20"], ["GomoCup", "60"]
 ];
+let levelsSignature = "";
 const labels = {
   player: "轮到你", preparing: "AI 准备中", queued: "等待思考", thinking: "AI 思考中",
   won: "你赢了", lost: "AI 获胜", draw: "和棋", archived: "已归档", error: "引擎异常"
@@ -15,6 +17,8 @@ const gameDialog = $("game-dialog");
 const difficulty = $("difficulty");
 const difficultyPanel = $("difficulty-panel");
 const levelSlider = $("level-slider");
+levelSlider.max = String(levels.length - 1);
+levelSlider.value = String(levels.length - 1);
 const levelControl = $("level-control");
 const levelThumb = levelControl.querySelector(".level-thumb");
 const confirmDialog = $("confirm-dialog");
@@ -202,8 +206,23 @@ function renderList(games) {
   $("archive-list").hidden = offset[1] === 0;
 }
 
+function formatBudget(ms) {
+  return ms < 1000 ? (ms / 1000).toFixed(1) : String(ms / 1000);
+}
+
+function syncLevels(source) {
+  if (!Array.isArray(source) || !source.length) return;
+  const signature = JSON.stringify(source);
+  if (signature === levelsSignature) return;
+  levelsSignature = signature;
+  levels = source.map(item => [item.name, formatBudget(item.budgetMs)]);
+  levelSlider.max = String(levels.length - 1);
+  if (Number(levelSlider.value) > levels.length - 1) levelSlider.value = String(levels.length - 1);
+}
+
 function render() {
   const game = current;
+  syncLevels(state?.levels);
   renderList(state?.games ?? []);
   const cpu = state?.cpu;
   $("cpu-arc").setAttribute("stroke-dasharray", `${cpu ?? 0} 100`);
@@ -234,7 +253,7 @@ function render() {
   $("new-game").disabled = blocked;
   $("quit").disabled = blocked;
   $("retry").disabled = blocked;
-  const level = game?.level ?? 5;
+  const level = game?.level ?? levels.length - 1;
   $("level-name").textContent = levels[level][0];
   const ultra = level === levels.length - 1;
   difficulty.dataset.ultra = String(ultra);
@@ -257,7 +276,7 @@ function render() {
   $("elapsed").textContent = seconds;
   $("depth").textContent = game?.depth ?? "--";
   $("ply").textContent = game?.ply ?? 0;
-  const errors = [game?.error, game?.recordFailed ? "棋谱未保存" : ""].filter(Boolean);
+  const errors = game?.error ? [game.error] : [];
   $("game-error").hidden = !errors.length;
   $("game-error-text").textContent = errors.join(" · ");
   $("retry").hidden = !game?.error;

@@ -1,51 +1,133 @@
-# 五子棋 AI（课程设计）
+# 五子棋 AI 实验报告
 
-15×15 自由规则，支持人机对弈、多局切换、悔棋、评分走势和棋谱记录。网页使用 HTML 和 CSS，星空用 Canvas 绘制，不加载背景图片。落子由本机 C++ 引擎计算，使用我方搜索和防守、神经网络估值。
+## 摘要
 
-## 构建环境
+本实验实现了一个 15×15 自由规则的五子棋程序，支持人机对弈、多局切换、评分走势。程序采用 **C++ 宿主 + 内嵌 Web UI + 独立搜索进程 + 估值网络** 的分层结构：
+- 宿主负责窗口、HTTP 服务、对局状态和进程管理
+- 前端负责棋盘渲染与交互
+- 搜索进程负责经典搜索，神经网络参与搜索末端的局面估值
 
-当前网页版本支持 Windows x64。用完整的 `课程设计/` 源码目录构建，需要 MinGW-w64（GCC，支持 C++17）、CMake 3.21 或更新版本及 Ninja。确认 `g++`、`cmake`、`ninja` 都在 `PATH` 中。构建和运行不需要 Node.js、Python、CUDA 或联网下载。
+工程实现上，我把网页资源、搜索子进程、推理 DLL 和权重全部嵌入 `gobang.exe`，运行时由宿主解出到缓存目录，再通过本机回环 HTTP 提供页面。宿主与搜索进程之间使用固定长度的二进制 `Request` / `Reply` 协议，降低了跨进程通信的解析成本。
 
-## 用 VS Code 构建运行
+算法上，AI 以 **迭代加深 + PVS / Alpha-Beta 剪枝** 为主搜索，结合 **候选点生成**、**置换表**、**VCF 连续冲四** 和 **威胁搜索**；经典棋型估值用于候选排序和战术判断，估值网络用于叶子节点估值。
 
-打开 **`课程设计` 文件夹**，按 `Ctrl+Shift+B` 构建 `gobang`。在「运行任务」中选「五子棋：运行游戏」，或双击 `build/vscode-web/gobang.exe`。
+---
 
-不要使用「生成活动文件」单独编译 `main.cpp`，它需要和引擎、网页资源一起构建。
+## 1. 实验环境
 
-## 用命令行构建
+### 硬件环境
 
-在 `课程设计/` 下打开 PowerShell：
+- **CPU**：AMD Ryzen 9 8945HX
+- **RAM**：32 GB
+- **系统**：Win 11
+
+### 软件环境
+
+- **编译器**：MinGW-w64 GCC 16.1.0（x86_64，C++17）
+- **构建工具**：CMake 4.4.1 + Ninja 1.13.2
+- **运行平台**：Windows x64
 
 ```powershell
+# 构建以本机为例
+cd C:\\Users\\Dr_DYF\\Desktop\\C-Cpp-2026\\课程设计
 cmake --preset desktop -G Ninja -DCMAKE_CXX_COMPILER=g++
 cmake --build --preset desktop
 .\build\desktop\gobang.exe
 ```
 
-已有旧版 CMake 缓存时，可用 `cmake --preset desktop -B build/desktop-web -G Ninja -DCMAKE_CXX_COMPILER=g++` 在新目录配置，再用 `cmake --build build/desktop-web --target gobang` 构建。
+也可以在 VS Code 中按 `Ctrl+Shift+B` 构建，再运行「五子棋：运行游戏」。
 
-## 本地对弈
+---
 
-双击一个 `gobang.exe` 即可打开默认浏览器，应用只监听本机 `127.0.0.1`。网页资源已内嵌；运行时把引擎进程、神经网络推理 DLL 和预解压的权重写到随机临时目录，正常退出时回收。不需要另放权重，也不需要解压工具。
+## 2. 核心实现与架构
 
-左侧管理对局，切换时已开始的搜索继续进行。棋盘下方的 Alert Einstein 档位胶囊可打开滑条：入门 0.5 秒、初级 3 秒、中级 7 秒、高级 15 秒、宗师 20 秒和 GomoCup 60 秒（比赛档）。默认 GomoCup，调整从下一手 AI 搜索生效。两条曲线显示搜索评分，不是胜率。
+### 2.1 总体架构
 
-棋盘与会话在本地程序运行期间保留，刷新网页不会清空。退出后，会话列表不恢复，棋谱保存在 `%LOCALAPPDATA%\Gomoku\records\<launch-id>\`。要结束本地服务，请使用网页侧栏的「退出五子棋」。
+```text
+gobang.exe（WIN32 宿主）
+├─ main.cpp                 启动参数、内嵌资源、引擎缓存、HTTP 服务入口
+├─ web/GameSessions.cpp     对局表、worker 池、搜索任务
+├─ web/LocalServer.cpp      webServer
+├─ ai/NativeEngine.cpp      启动 worker、管道通信、取消与硬超时
+└─ ai/WorkerProtocol.h      二进制请求
 
-手动指定本机端口并禁止自动打开浏览器：
-
-```powershell
-$urlFile = Join-Path $env:TEMP 'gobang-url.txt'
-Start-Process -FilePath '.\build\desktop\gobang.exe' -ArgumentList '--no-browser','--port','8080' `
-    -WindowStyle Hidden -RedirectStandardOutput $urlFile
+gobang_search_worker.exe（独立搜索进程）
+├─ ai/SearchWorker.cpp      协议
+├─ ai/Search/AIEngine.cpp   大脑
+├─ ai/Search/Search.cpp     迭代加深、PVS、剪枝、静止搜索
+├─ ai/Tactics/              候选生成、VCF、威胁搜索
+├─ ai/Evaluator/            经典棋型估值
+└─ ai/Neural/               估值网络
 ```
 
-启动后用 `Get-Content -LiteralPath $urlFile` 查看完整地址，再在浏览器中打开。地址包含随机路径，不能只访问端口根地址。`--port` 支持 `0` 至 `65535`，省略或传 `0` 时自动选择空闲端口。`--no-browser` 模式不会因空闲自动退出。
+宿主只监听 `127.0.0.1`，地址带随机路径 token；页面资源从 exe 的内嵌资源读取，不需要额外静态目录。
+
+### 2.2 搜索
+
+主搜索流程在 `AIEngine::think()`：
+
+1. 先检查开局、立即获胜点和必防点
+2. 在预算内运行主搜索
+3. 主搜索使用迭代加深 + PVS / Alpha-Beta，配合置换表
+4. 战术层运行 VCF 连续冲四和威胁搜索，能把“必杀”结果直接转换成 `Mate-N` 分值
+5. 返回 `SearchResult`，其中包含落点、深度、节点数、耗时、评分和搜索原因
+
+搜索配置集中在 `SearchOptions`，正式版默认走 `ChallengerPolicy` 的攻防参数；搜索过程中通过取消标志响应新对局、悔棋和退出。
+
+### 2.3 估值网络
+- 权重来自 `third_party/rapfi/value-network.bin`
+- `NeuralBoard` 按落子历史重建推理棋盘，`NeuralNetwork` 做量化推理
+- 搜索只在叶子节点调用 `NeuralLeafValue`，经典估值仍用于候选排序和战术判断
+
+---
+
+## 3. 功能与界面
+
+- 15×15 无禁手棋盘
+- 多局列表，支持新建、切换、重命名、归档、恢复
+- 多 AI 思考档位
+- 显示估算胜率、搜索深度和手数；
+
+### 难度档位
+
+| 档位 | 思考预算 |
+|---|---:|
+| 入门 | 0.5 s |
+| 初级 | 3 s |
+| 中级 | 7 s |
+| 高级 | 15 s |
+| 宗师 | 20 s |
+| GomoCup | 60 s |
+
+档位名称和时限由程序统一提供，界面滑条只读取 `levels`，不维护第二份默认值。
+
+---
+
+## 4. UI 展示
+
+主界面：
+
+![主界面](docs/images/main.png)
+
+对局与胜率/搜索信息：
+
+![对局界面](docs/images/game.png)
+
+难度档位面板：
+
+![难度档位](docs/images/levels.png)
+
+---
+
+## 5. 改进方向
+
+1. **搜索并行化**：目前 worker 内是单线程搜索，可以尝试根节点并行或多 worker 分工，提高高段位的搜索深度。
+2. **开局库**：当前只有中心开局和搜索内的开局处理，可以引入常见开局定式库，减少前几手的搜索开销（我没采用是因为实测开局库变弱了）。
+3. **更强的神经网络**：当前只使用估值网络，后续可以用更强的权重或更强的功能。
+4. **跨平台**：当前依赖 Win32 API，移植到 Linux/macOS 需要替换管道、Job Object 和窗口相关代码。
+
+---
 
 ## 参考
 
-- [raylib](https://github.com/raysan5/raylib)
-
-- [五子棋AI算法](https://blog.csdn.net/lihongxun945/category_6089493.html)
-- [蒙特卡洛树搜索 MCTS 入门](http://nooverfit.com/wp/%E8%92%99%E7%89%B9%E5%8D%A1%E6%B4%9B%E6%A0%91%E6%90%9C%E7%B4%A2-mcts-%E5%85%A5%E9%97%A8/)
-- [面向初学者的蒙特卡洛树搜索MCTS详解及其实现](https://www.daimajiaoliu.com/daima/4795138e3900404)
+- [Rapfi](https://github.com/dhbloo/rapfi)：估值网络权重

@@ -5,9 +5,7 @@
 
 typedef uint16_t PatternCode;
 typedef int16_t  Score;
-typedef int16_t  Eval;
 typedef float    Depth;
-typedef uint64_t HashKey;
 
 enum Bound {
     BOUND_NONE,
@@ -195,7 +193,7 @@ constexpr Value storedValueToSearchValue(int storedValue, int searchPly)
 
 
 
-enum Rule : uint8_t { FREESTYLE, STANDARD, RENJU, RULE_NB };
+enum Rule : uint8_t { FREESTYLE };
 
 
 struct GameRule

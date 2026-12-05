@@ -1,6 +1,5 @@
 #include "GameSessions.h"
 #include "ai/Search/Search.h"
-#include "core/GameRecord.h"
 #include "ai/NativeEngine.h"
 #include <algorithm>
 #include <array>
@@ -30,7 +29,21 @@ namespace web {
 namespace {
 using Clock=std::chrono::steady_clock;
 using Params=std::map<std::string,std::string,std::less<>>;
-constexpr std::array<int,6> budgets{500,3000,7000,15000,20000,60000};
+struct LevelInfo {
+    const char* name;
+    int budgetMs;
+};
+constexpr std::array<LevelInfo,6> levels{{
+    {"入门",500},
+    {"初级",3000},
+    {"中级",7000},
+    {"高级",15000},
+    {"宗师",20000},
+    {"GomoCup",60000}
+}};
+constexpr int budgetOf(int level) {
+    return levels[static_cast<std::size_t>(level)].budgetMs;
+}
 constexpr int cells=BoardConst::SIZE*BoardConst::SIZE;
 constexpr std::size_t maxSearches=2, maxWorkers=4, maxActiveGames=12, maxGames=128;
 
@@ -87,7 +100,18 @@ bool number(std::string_view text,Integer& value) {
 }
 
 bool validLevel(int level) {
-    return level>=0 && static_cast<std::size_t>(level)<budgets.size();
+    return level>=0 && static_cast<std::size_t>(level)<levels.size();
+}
+
+// 进度把“深度 + 根节点候选”压进一个 int，供 UI 同时显示两者。
+constexpr int packProgress(int depth,Point root) {
+    const int cell=root.isValid() ? 1+pointToId(root) : 0;
+    return (std::clamp(depth,0,255)<<8)|cell;
+}
+constexpr int progressDepth(int progress) { return progress>>8; }
+constexpr Point progressPoint(int progress) {
+    const int cell=(progress&255)-1;
+    return cell>=0 && cell<BoardConst::SIZE*BoardConst::SIZE ? idToPoint(cell) : Point{};
 }
 
 std::string_view trim(std::string_view text) {
@@ -203,7 +227,7 @@ struct Job {
 
 struct Game {
     Game(int id,std::string name,Stone human,int level)
-        : id(id),level(level),recordedLevel(level),name(std::move(name)),human(human) {
+        : id(id),level(level),name(std::move(name)),human(human) {
         moves.reserve(cells);
     }
 
@@ -214,14 +238,13 @@ struct Game {
     }
     bool canUndo() const { return !archived && board.getHistory().size()>(human==Stone::White ? 1u : 0u); }
 
-    int id,level,recordedLevel;
+    int id,level;
     std::string name,error;
     Stone human;
     std::uint64_t revision=0,queueTicket=0,lastUse=0,lastAiMove=0;
     bool archived=false;
     Board board;
     std::vector<std::optional<MoveInfo>> moves;
-    GameRecordWriter record;
     std::unique_ptr<NativeEngine> worker;
     std::unique_ptr<Job> job;
 };
@@ -264,9 +287,7 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     const bool searching=currentPhase=="thinking";
     const bool waiting=currentPhase=="queued" || currentPhase=="preparing";
     const int progress=searching ? game.job->progress.load() : 0;
-    const int cell=(progress&255)-1;
-    Point root;
-    if(cell>=0 && cell<cells) root={cell%BoardConst::SIZE,cell/BoardConst::SIZE};
+    const Point root=progressPoint(progress);
 
     out<<"],\"candidate\":";
     if(root.isValid() && game.board.at(root)==Stone::Empty) out<<'['<<root.x<<','<<root.y<<']';
@@ -276,8 +297,9 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     if(searching) {
         const auto start=Clock::time_point(Clock::duration(game.job->startTicks.load()));
         const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();
-        elapsed=std::clamp<long long>(ms,0,budgets[game.job->level]);
-        if(progress>>8) depth=progress>>8;
+        elapsed=std::clamp<long long>(ms,0,budgetOf(game.job->level));
+        const int reportedDepth=progressDepth(progress);
+        if(reportedDepth) depth=reportedDepth;
     } else if(last && !waiting) {
         elapsed=last->elapsedMs;
         nodes=last->nodes;
@@ -287,8 +309,8 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     nullable(out,elapsed);
     out<<",\"depth\":";
     nullable(out,depth);
-    out<<",\"budgetMs\":"<<budgets[game.level]<<",\"searchBudgetMs\":";
-    if(current) out<<budgets[game.job->level];
+    out<<",\"budgetMs\":"<<budgetOf(game.level)<<",\"searchBudgetMs\":";
+    if(current) out<<budgetOf(game.job->level);
     else out<<"null";
     out<<",\"nodes\":";
     nullable(out,nodes);
@@ -296,7 +318,8 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     const auto winner=game.board.checkWin();
     if(winner!=Stone::Empty) aiWinEstimate=winner==game.human ? 0 : 100;
     else if(game.moves.size()==cells) aiWinEstimate=50;
-    else if(last && last->score) {
+    // 只有最后一手是 AI 且带评分时，这个评分才对应当前棋盘；玩家刚落子时局面尚未评估。
+    else if(last && last->score && !game.moves.empty() && game.moves.back()) {
         const int score=*last->score;
         if(score>=SearchScore::MateThreshold) aiWinEstimate=100;
         else if(score<=-SearchScore::MateThreshold) aiWinEstimate=0;
@@ -309,39 +332,27 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     out<<",\"error\":";
     if(game.error.empty() || game.archived) out<<"null";
     else quote(out,game.error);
-    out<<",\"recordFailed\":"<<(game.record.failed()?"true":"false")
-       <<",\"canUndo\":"<<(game.canUndo()?"true":"false")<<'}';
+    out<<",\"canUndo\":"<<(game.canUndo()?"true":"false")<<'}';
 }
 }
 
 struct GameSessions::Impl {
-    Impl(std::filesystem::path workerDir,std::filesystem::path recordDir,int level)
-        : workerDir(std::move(workerDir)),recordDir(std::move(recordDir)),
+    Impl(std::filesystem::path workerDir,int level)
+        : workerDir(std::move(workerDir)),
           defaultLevel(validLevel(level)?level:5) {
         create({},Stone::Black,defaultLevel);
     }
 
     ~Impl() {
         for(auto& pair:games) if(pair.second->job) pair.second->job->cancel.store(true);
-        for(auto& pair:games) {
-            pair.second->job.reset();
-            pair.second->record.finish("exit");
-        }
+        for(auto& pair:games) pair.second->job.reset();
     }
 
-    void beginRecord(Game& game,int level) {
-        const bool black=game.human==Stone::Black;
-        game.recordedLevel=level;
-        game.record.begin(recordDir,std::string("mode=")+(black?"pve_black":"pve_white")+
-            " human="+(black?"B":"W")+" budget_ms="+std::to_string(budgets[level])+
-            " engine=neural-defense depth_cap=24 game_id="+std::to_string(game.id));
-    }
 
     int create(std::string name,Stone human,int level) {
         const int id=nextId++;
         if(name.empty()) name=u8"对局 "+std::to_string(id);
         auto game=std::make_unique<Game>(id,std::move(name),human,level);
-        beginRecord(*game,level);
         schedule(*game);
         games.emplace(id,std::move(game));
         return id;
@@ -396,9 +407,8 @@ struct GameSessions::Impl {
                 const auto startAt=Clock::now();
                 job->startTicks.store(startAt.time_since_epoch().count());
                 job->started.store(true);
-                auto result=worker->think(board,budgets[job->level],&job->cancel,[job](Point p,int depth) {
-                    const int cell=p.isValid() ? 1+p.x+p.y*BoardConst::SIZE : 0;
-                    job->progress.store((std::clamp(depth,0,255)<<8)|cell);
+                auto result=worker->think(board,budgetOf(job->level),&job->cancel,[job](Point p,int depth) {
+                    job->progress.store(packProgress(depth,p));
                 });
                 result.elapsedMs=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-startAt).count();
                 return result;
@@ -429,24 +439,6 @@ struct GameSessions::Impl {
                 game.moves.push_back(moveInfo(result));
                 game.lastAiMove=game.revision;
 
-                if(game.recordedLevel!=job->level) {
-                    if(game.record.path().empty() && game.moves.size()==1) beginRecord(game,job->level);
-                    else {
-                        game.recordedLevel=job->level;
-                        game.record.addBudgetChange(budgets[job->level]);
-                    }
-                }
-                RecordMove move;
-                move.point=result.move;
-                move.color=game.board.at(result.move);
-                move.source="ai";
-                move.elapsedMs=result.elapsedMs;
-                move.depth=result.depth;
-                move.nodes=result.nodes;
-                move.score=result.score;
-                move.reason=searchReasonName(result.reason);
-                move.status=searchStatusName(result.status);
-                game.record.addMove(static_cast<int>(game.moves.size()),move);
             }
         } catch(const std::exception& e) {
             std::fprintf(stderr,"neural-defense: %s\n",e.what());
@@ -515,7 +507,14 @@ struct GameSessions::Impl {
         else out<<"null";
         out<<",\"cpu\":";
         nullable(out,cpu.cpu);
-        out<<",\"thinking\":"<<thinking<<",\"limit\":"<<maxSearches<<'}';
+        out<<",\"levels\":[";
+        for(std::size_t i=0;i<levels.size();++i) {
+            if(i) out<<',';
+            out<<"{\"name\":";
+            quote(out,levels[i].name);
+            out<<",\"budgetMs\":"<<levels[i].budgetMs<<'}';
+        }
+        out<<"],\"thinking\":"<<thinking<<",\"limit\":"<<maxSearches<<'}';
         return {200,out.str()};
     }
 
@@ -570,10 +569,6 @@ struct GameSessions::Impl {
             if(!game.board.place(point,game.human)) return bad(409,u8"这个位置不能落子。");
             ++game.revision;
             game.moves.push_back(std::nullopt);
-            RecordMove move;
-            move.point=point;
-            move.color=game.human;
-            game.record.addMove(static_cast<int>(game.moves.size()),move);
         } else if(op=="rename") {
             const auto name=trim(field(*params,"name"));
             if(!validName(name)) return bad(400,u8"对局名无效（最多 48 个字符）。");
@@ -582,20 +577,18 @@ struct GameSessions::Impl {
             int level=0;
             if(!number(field(*params,"level"),level) || !validLevel(level)) return bad(400,u8"难度档位无效。");
             game.level=level;
-            if(!game.job && game.moves.empty() && game.record.path().empty()) beginRecord(game,level);
+            // 搜索中改档位：丢弃旧预算的任务，按新预算重新排。
+            if(game.currentJob()) invalidate(game);
         } else if(op=="undo") {
             if(!game.canUndo()) return bad(409,u8"没有可撤回的落子。");
             invalidate(game);
             const int count=game.board.at(game.board.getLastMove())==game.human?1:2;
             for(int i=0;i<count;++i) game.board.undo();
             game.moves.resize(game.board.getHistory().size());
-            game.record.addUndo(count);
         } else if(op=="restart") {
             invalidate(game);
             game.board.reset();
             game.moves.clear();
-            game.record.finish("reset");
-            beginRecord(game,game.level);
         } else if(op=="retry") {
             if(game.error.empty() || !game.aiTurn()) return bad(409,u8"当前无需重试。");
             invalidate(game);
@@ -606,15 +599,15 @@ struct GameSessions::Impl {
         return {200,"{\"ok\":true}"};
     }
 
-    std::filesystem::path workerDir,recordDir;
+    std::filesystem::path workerDir;
     int defaultLevel,nextId=1;
     std::uint64_t nextTicket=1;
     std::map<int,std::unique_ptr<Game>> games;
     CpuSampler cpu;
 };
 
-GameSessions::GameSessions(std::filesystem::path workerDir,std::filesystem::path recordDir,int defaultLevel)
-    : impl_(std::make_unique<Impl>(std::move(workerDir),std::move(recordDir),defaultLevel)) {}
+GameSessions::GameSessions(std::filesystem::path workerDir,int defaultLevel)
+    : impl_(std::make_unique<Impl>(std::move(workerDir),defaultLevel)) {}
 GameSessions::~GameSessions()=default;
 void GameSessions::tick() { impl_->tick(); }
 ApiReply GameSessions::state(std::string_view query) { return impl_->state(query); }

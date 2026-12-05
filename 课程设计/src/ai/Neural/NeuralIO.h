@@ -7,10 +7,6 @@
 
 std::string pathToConsoleString(const std::filesystem::path &path);
 
-
-
-
-
 struct SyncOutputStream
 {
     SyncOutputStream(std::ostream &os);

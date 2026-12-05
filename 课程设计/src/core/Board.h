@@ -42,7 +42,6 @@ public:
         }
     }
     bool isCandidate(Point p) const;
-    uint8_t nearbyStoneCount(Point p) const;
 
 
     Point getLastMove() const { return lastMove_; }
@@ -61,6 +60,7 @@ private:
     }
     inline int cellId(int x,int y) const { return y*BoardConst::SIZE+x; }
     void updateCandidate(Point p);
+    void updateNeighborCounts(Point p,int delta);
     void setCandidate(int id,bool enabled);
     static int candidateLowBit(uint64_t bits) {
 #if defined(__GNUC__) || defined(__clang__)

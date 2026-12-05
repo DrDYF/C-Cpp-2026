@@ -4,7 +4,6 @@
 #include "NeuralUtils.h"
 
 #include <array>
-#include <cassert>
 #include <tuple>
 
 namespace {
@@ -71,37 +70,20 @@ void fillPattern4LUT(Pattern4Score p4Score[PCODE_NB]);
 void fillPatternCodeLUT(PatternCode pcode[PATTERN_NB][PATTERN_NB][PATTERN_NB][PATTERN_NB]);
 
 
-template <Rule R>
-void fillDefenceLUT(uint8_t defence[KeyCnt<R>][2]);
 
 }
 
 namespace PatternConfig {
 
 Pattern2x   PATTERN2x[KeyCnt<FREESTYLE>];
-Pattern2x   PATTERN2xStandard[KeyCnt<STANDARD>];
-Pattern2x   PATTERN2xRenju[KeyCnt<RENJU>];
 PatternCode PCODE[PATTERN_NB][PATTERN_NB][PATTERN_NB][PATTERN_NB];
-uint8_t     DEFENCE[KeyCnt<FREESTYLE>][2];
-uint8_t     DEFENCEStandard[KeyCnt<STANDARD>][2];
-uint8_t     DEFENCERenju[KeyCnt<RENJU>][2];
 
 
 const auto init = []() {
     fillPatternCodeLUT(PCODE);
 
     fillPattern2xLUT<FREESTYLE>(PATTERN2x);
-    fillPattern2xLUT<STANDARD>(PATTERN2xStandard);
-    fillPattern2xLUT<RENJU>(PATTERN2xRenju);
-
-    fillPattern4LUT<false>(Config::P4SCORES[FREESTYLE]);
-    fillPattern4LUT<false>(Config::P4SCORES[STANDARD]);
-    fillPattern4LUT<true>(Config::P4SCORES[RENJU + BLACK]);
-    fillPattern4LUT<false>(Config::P4SCORES[RENJU + WHITE]);
-
-    fillDefenceLUT<FREESTYLE>(DEFENCE);
-    fillDefenceLUT<STANDARD>(DEFENCEStandard);
-    fillDefenceLUT<RENJU>(DEFENCERenju);
+    fillPattern4LUT<false>(Config::P4SCORES);
     return true;
 }();
 
@@ -112,7 +94,6 @@ namespace {
 template <Rule R>
 Line<R>::Line(uint64_t key, Color self)
 {
-    assert(self == BLACK || self == WHITE);
     constexpr auto Mid = HalfLineLen<R>;
 
     for (int i = 0; i < LineLen<R>; i++) {
@@ -199,32 +180,7 @@ constexpr Line<R> shiftLine(const Line<R> &line, int i)
 template <Rule R, Color Side>
 constexpr Pattern getPattern(PatternMemo<R> &patMemo, const Line<R> &line)
 {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    constexpr auto Mid           = LineLen<R> / 2;
-    constexpr bool CheckOverline = R == Rule::STANDARD || (R == Rule::RENJU && Side == BLACK);
+    constexpr auto Mid = LineLen<R> / 2;
 
     Pattern &patMemorized = patMemo.get(line);
     if (patMemorized != patMemo.NilPat)
@@ -233,15 +189,12 @@ constexpr Pattern getPattern(PatternMemo<R> &patMemo, const Line<R> &line)
     auto [realLen, fullLen, start, end] = countLine<R>(line);
     Pattern p                           = DEAD;
 
-    if (CheckOverline && realLen >= 6)
-        p = OL;
-    else if (realLen >= 5)
+    if (realLen >= 5)
         p = F5;
     else if (fullLen < 5)
         p = DEAD;
     else {
         int patCnt[PATTERN_NB] = {0};
-        int f5Idx[2]           = {0};
 
         for (int i = start; i <= end; i++) {
             if (line[i] == EMPT) {
@@ -249,27 +202,12 @@ constexpr Pattern getPattern(PatternMemo<R> &patMemo, const Line<R> &line)
                 sl[Mid]    = SELF;
 
                 Pattern slp = getPattern<R, Side>(patMemo, sl);
-                if (slp == F5 && patCnt[F5] < arraySize(f5Idx))
-                    f5Idx[patCnt[F5]] = i;
                 patCnt[slp]++;
             }
         }
 
-        if (patCnt[F5] >= 2) {
+        if (patCnt[F5] >= 2)
             p = F4;
-            if constexpr (R == Rule::RENJU && Side == BLACK) {
-
-
-
-
-
-
-
-
-                if (f5Idx[1] - f5Idx[0] < 5)
-                    p = OL;
-            }
-        }
         else if (patCnt[F5])
             p = B4;
         else if (patCnt[F4] >= 2)
@@ -440,42 +378,4 @@ void fillPatternCodeLUT(PatternCode pcode[PATTERN_NB][PATTERN_NB][PATTERN_NB][PA
                     pcode[i][j][m][n] = v[a * N3 + b * N2 + c * N + d];
                 }
 }
-
-template <Rule R>
-void fillDefenceLUT(uint8_t defence[KeyCnt<R>][2])
-{
-    const auto lookupPattern2x = [](uint32_t key) -> Pattern2x {
-        if constexpr (R == Rule::FREESTYLE)
-            return PatternConfig::PATTERN2x[key];
-        else if constexpr (R == Rule::STANDARD)
-            return PatternConfig::PATTERN2xStandard[key];
-        else if constexpr (R == Rule::RENJU)
-            return PatternConfig::PATTERN2xRenju[key];
-    };
-
-    for (uint32_t key = 0; key < KeyCnt<R>; key++) {
-        for (Color attacker : {BLACK, WHITE}) {
-            uint32_t defenceMask = 0;
-
-
-            if (Pattern attackPattern = lookupPattern2x(key)[attacker]; attackPattern >= F3) {
-
-
-                for (int i = 0; i < 2 * HalfLineLen<R>; i++) {
-                    uint32_t moveMask = 0b11 << 2 * i;
-                    if ((key & moveMask) == moveMask
-                        && lookupPattern2x(key & ~moveMask)[attacker] < F3)
-                        defenceMask |= 1 << i;
-                }
-
-
-
-                defenceMask = (defenceMask >> (HalfLineLen<R> - 4)) & 0xff;
-            }
-
-            defence[key][attacker] = defenceMask;
-        }
-    }
-}
-
 }

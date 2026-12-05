@@ -1,18 +1,13 @@
 #pragma once
 
 #include "NeuralConfig.h"
-#include "NeuralHash.h"
 #include "NeuralPlatform.h"
 #include "NeuralPos.h"
 #include "NeuralTypes.h"
 #include "NeuralPattern.h"
 
 #include <array>
-#include <cassert>
-
-namespace Evaluation {
-class Evaluator;
-}
+#include <stdexcept>
 
 #define FOR_EVERY_POSITION(board, pos)                                   \
     for (Pos pos = (board)->startPos(); pos <= (board)->endPos(); pos++) \
@@ -65,13 +60,12 @@ struct StateInfo
     Pos      lastFlex4AttackMove[SIDE_NB];
     Pos      lastPattern4Move[SIDE_NB][3];
     uint16_t p4Count[SIDE_NB][PATTERN4_NB];
-    Value    valueBlack;
 
 
 
     Pos lastPattern4(Color side, Pattern4 p4) const
     {
-        assert(p4 >= C_BLOCK4_FLEX3 && p4 <= A_FIVE);
+        if(p4 < C_BLOCK4_FLEX3 || p4 > A_FIVE) return Pos::NONE;
         return lastPattern4Move[side][p4 - C_BLOCK4_FLEX3];
     }
 };
@@ -84,7 +78,6 @@ struct Cell
     uint8_t   cand;
     Pattern4  pattern4[SIDE_NB];
     Score     score[SIDE_NB];
-    Value     valueBlack;
     Pattern2x pattern2x[4];
 
 
@@ -93,7 +86,7 @@ struct Cell
 
     Pattern pattern(Color c, int dir) const
     {
-        assert(c == BLACK || c == WHITE);
+        if(c != BLACK && c != WHITE) return DEAD;
         return c == BLACK ? pattern2x[dir].patBlack : pattern2x[dir].patWhite;
     }
 
@@ -111,11 +104,10 @@ struct Cell
     }
 
 
-    template <Rule R>
     void updatePattern4AndScore(PatternCode pcodeBlack, PatternCode pcodeWhite)
     {
-        Pattern4Score p4ScoreBlack = Config::getP4Score(R, BLACK, pcodeBlack);
-        Pattern4Score p4ScoreWhite = Config::getP4Score(R, WHITE, pcodeWhite);
+        Pattern4Score p4ScoreBlack = Config::getP4Score(pcodeBlack);
+        Pattern4Score p4ScoreWhite = Config::getP4Score(pcodeWhite);
         pattern4[BLACK]            = (Pattern4)p4ScoreBlack;
         pattern4[WHITE]            = (Pattern4)p4ScoreWhite;
         score[BLACK]               = p4ScoreBlack.scoreSelf() + p4ScoreWhite.scoreOppo();
@@ -123,50 +115,24 @@ struct Cell
     }
 };
 
-
-
-
-
-class Board
+class NeuralBoard
 {
 public:
 
-    enum class MoveType { NORMAL, NO_EVALUATOR, NO_EVAL, NO_EVAL_MULTI };
+    enum class MoveType { NO_EVAL, NO_EVAL_MULTI };
 
-
-
-    explicit Board(int boardSize, CandidateRange candRange = Config::DefaultCandidateRange);
-    Board(const Board &) = delete;
-    ~Board();
-
-
-
-
-
+    explicit NeuralBoard(int boardSize, CandidateRange candRange = Config::DefaultCandidateRange);
+    NeuralBoard(const NeuralBoard &) = delete;
+    ~NeuralBoard();
 
     template <Rule R>
     void newGame();
 
-
-
-
-
-
-
-
-
-
-
-
-    template <Rule R, MoveType MT = MoveType::NORMAL>
+    template <Rule R, MoveType MT = MoveType::NO_EVAL>
     void move(Pos pos);
 
-
-
-
-    template <Rule R, MoveType MT = MoveType::NORMAL>
+    template <Rule R, MoveType MT = MoveType::NO_EVAL>
     void undo();
-
 
     void newGame(Rule rule);
 
@@ -188,15 +154,14 @@ public:
 
     inline const Cell &cell(Pos pos) const
     {
-        assert(pos >= 0 && pos < FULL_BOARD_CELL_COUNT);
+        if(pos < 0 || pos >= FULL_BOARD_CELL_COUNT) return wallCell();
         return cells[pos];
     }
 
 
     inline Color get(Pos pos) const
     {
-        assert(pos >= 0 && pos < FULL_BOARD_CELL_COUNT);
-        return cells[pos].piece;
+        return cell(pos).piece;
     }
 
 
@@ -212,8 +177,6 @@ public:
 
 
 
-    bool checkForbiddenPoint(Pos pos) const;
-
 
     template <Rule R>
     uint64_t getKeyAt(Pos pos, int dir) const;
@@ -226,7 +189,6 @@ public:
     Pos                    centerPos() const { return {boardSize / 2, boardSize / 2}; }
     Pos                    startPos() const { return {0, 0}; }
     Pos                    endPos() const { return {boardSize - 1, boardSize - 1}; }
-    Evaluation::Evaluator *evaluator() const { return evaluator_; }
 
 
 
@@ -239,16 +201,6 @@ public:
     Color sideToMove() const { return currentSide; }
 
 
-    HashKey zobristKey() const { return currentZobristKey ^ Hash::zobristSide[currentSide]; }
-
-
-    HashKey zobristKeyAfter(Pos pos) const
-    {
-        return currentZobristKey ^ Hash::zobristSide[~currentSide]
-               ^ (pos != Pos::PASS ? Hash::zobrist[currentSide][pos] : HashKey {});
-    }
-
-
     uint16_t p4Count(Color side, Pattern4 p4) const { return stateInfo().p4Count[side][p4]; }
 
 
@@ -258,24 +210,22 @@ public:
 
     inline Pos getHistoryMove(int moveIndex) const
     {
-        assert(moveIndex >= 0 && moveIndex < moveCount);
+        if(moveIndex < 0 || moveIndex >= moveCount) return Pos::NONE;
         return stateInfos[moveIndex + 1].lastMove;
     }
 
 
-
     inline Pos getRecentMove(int reverseIndex) const
     {
-        assert(reverseIndex >= 0);
+        if(reverseIndex < 0) return Pos::NONE;
         int index = moveCount - reverseIndex;
         return index <= 0 ? Pos::NONE : stateInfos[index].lastMove;
     }
 
 
-
     inline const StateInfo &stateInfo(int reverseIndex = 0) const
     {
-        assert(0 <= reverseIndex && reverseIndex <= moveCount);
+        if(reverseIndex < 0 || reverseIndex > moveCount) return emptyState();
         return stateInfos[moveCount - reverseIndex];
     }
 
@@ -284,8 +234,6 @@ public:
 
 
 
-
-    Pos getLastActualMoveOfSide(Color side) const;
 
 
 
@@ -301,11 +249,25 @@ private:
     {
         Pattern4 pattern4[SIDE_NB];
         Score    score[SIDE_NB];
-        Value    valueBlack;
-    };
-    using UpdateCache = std::array<SingleCellUpdateCache, 40>;
+        };
+    // 15×15 标准/连珠规则下 (2*5+1)*4=44 项，留 4 项余量。
+    using UpdateCache = std::array<SingleCellUpdateCache, 48>;
 
+    static const Cell &wallCell()
+    {
+        static const Cell wall = [] {
+            Cell c {};
+            c.piece = WALL;
+            return c;
+        }();
+        return wall;
+    }
 
+    static const StateInfo &emptyState()
+    {
+        static const StateInfo empty {};
+        return empty;
+    }
 
     Cell cells[FULL_BOARD_CELL_COUNT];
 
@@ -320,24 +282,23 @@ private:
     int                    moveCount;
     int                    passCount[SIDE_NB];
     Color                  currentSide;
-    HashKey                currentZobristKey;
     StateInfo             *stateInfos;
     UpdateCache           *updateCache;
     const Direction       *candidateRange;
     uint32_t               candidateRangeSize;
-    uint32_t               candAreaExpandDist;
-    Evaluation::Evaluator *evaluator_;
+    uint32_t               candAreaExpandDist = 2;
 
     void setBitKey(Pos pos, Color c);
     void flipBitKey(Pos pos, Color c);
 };
 
 
-inline void Board::setBitKey(Pos pos, Color c)
+inline void NeuralBoard::setBitKey(Pos pos, Color c)
 {
-    assert(c == BLACK || c == WHITE);
+    if(c != BLACK && c != WHITE) return;
     int x = pos.x() + BOARD_BOUNDARY;
     int y = pos.y() + BOARD_BOUNDARY;
+    if(x < 0 || x >= FULL_BOARD_SIZE || y < 0 || y >= FULL_BOARD_SIZE) return;
 
     const uint64_t mask = 0x1 + c;
     bitKey0[y] |= mask << (2 * x);
@@ -347,17 +308,12 @@ inline void Board::setBitKey(Pos pos, Color c)
 }
 
 
-inline void Board::flipBitKey(Pos pos, Color c)
+inline void NeuralBoard::flipBitKey(Pos pos, Color c)
 {
-    assert(c == BLACK || c == WHITE);
+    if(c != BLACK && c != WHITE) return;
     int x = pos.x() + BOARD_BOUNDARY;
     int y = pos.y() + BOARD_BOUNDARY;
-
-    assert(x >= 0 && x < FULL_BOARD_SIZE);
-    assert(y >= 0 && y < FULL_BOARD_SIZE);
-    assert(x + y >= 0 && x + y < 2 * FULL_BOARD_SIZE - 1);
-    assert(FULL_BOARD_SIZE - 1 - x + y >= 0
-           && FULL_BOARD_SIZE - 1 - x + y < 2 * FULL_BOARD_SIZE - 1);
+    if(x < 0 || x >= FULL_BOARD_SIZE || y < 0 || y >= FULL_BOARD_SIZE) return;
 
     const uint64_t mask = 0x1 + c;
     bitKey0[y] ^= mask << (2 * x);
@@ -367,9 +323,9 @@ inline void Board::flipBitKey(Pos pos, Color c)
 }
 
 template <Rule R>
-inline uint64_t Board::getKeyAt(Pos pos, int dir) const
+inline uint64_t NeuralBoard::getKeyAt(Pos pos, int dir) const
 {
-    assert(dir >= 0 && dir < 4);
+    if(dir < 0 || dir >= 4) return 0;
 
     constexpr int L = PatternConfig::HalfLineLen<R>;
     int           x = pos.x() + BOARD_BOUNDARY;
@@ -384,26 +340,20 @@ inline uint64_t Board::getKeyAt(Pos pos, int dir) const
     }
 }
 
-inline void Board::newGame(Rule rule)
+inline void NeuralBoard::newGame(Rule rule)
 {
-    assert(rule < RULE_NB);
-    void (Board::*F[])() = {&Board::newGame<FREESTYLE>,
-                            &Board::newGame<STANDARD>,
-                            &Board::newGame<RENJU>};
-    (this->*F[rule])();
+    if(rule != FREESTYLE) throw std::invalid_argument("only freestyle is supported");
+    newGame<FREESTYLE>();
 }
 
-inline void Board::move(Rule rule, Pos pos)
+inline void NeuralBoard::move(Rule rule, Pos pos)
 {
-    assert(rule < RULE_NB);
-    void (Board::*F[])(
-        Pos) = {&Board::move<FREESTYLE>, &Board::move<STANDARD>, &Board::move<RENJU>};
-    (this->*F[rule])(pos);
+    if(rule != FREESTYLE) throw std::invalid_argument("only freestyle is supported");
+    move<FREESTYLE>(pos);
 }
 
-inline void Board::undo(Rule rule)
+inline void NeuralBoard::undo(Rule rule)
 {
-    assert(rule < RULE_NB);
-    void (Board::*F[])() = {&Board::undo<FREESTYLE>, &Board::undo<STANDARD>, &Board::undo<RENJU>};
-    (this->*F[rule])();
+    if(rule != FREESTYLE) throw std::invalid_argument("only freestyle is supported");
+    undo<FREESTYLE>();
 }

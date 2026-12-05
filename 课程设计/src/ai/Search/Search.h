@@ -1,11 +1,12 @@
 #pragma once
 #include "core/Board.h"
 #include "ai/Evaluator/Evaluator.h"
-#include "ai/ATK&DEF/MoveGen.h"
+#include "ai/Tactics/MoveGen.h"
 #include "TranspositionTable.h"
 #include <chrono>
 #include <atomic>
 #include <array>
+#include <string_view>
 #include <vector>
 #ifdef GOMOKU_UI_ROOT_PROGRESS
 #include <functional>
@@ -14,19 +15,27 @@
 enum class SearchReason { Normal, Opening, ImmediateWin, ForcedDefense, MultipleThreatLoss, Fallback, VCFProof, ThreatProof };
 enum class SearchStatus { Unavailable, Move, Terminal, Cancelled, NoLegalMove, Error };
 
-// 协议和棋谱使用固定名称，不随界面文案改动。
+// 协议使用固定名称，不随界面文案改动；名称只在这里维护一份。
+struct SearchReasonInfo { SearchReason reason; const char* name; };
+inline constexpr SearchReasonInfo searchReasonTable[] = {
+    {SearchReason::Normal,"normal"},
+    {SearchReason::Opening,"opening"},
+    {SearchReason::ImmediateWin,"immediate_win"},
+    {SearchReason::ForcedDefense,"forced_defense"},
+    {SearchReason::MultipleThreatLoss,"multiple_threat_loss"},
+    {SearchReason::Fallback,"fallback"},
+    {SearchReason::VCFProof,"vcf_proof"},
+    {SearchReason::ThreatProof,"threat_proof"},
+};
 inline const char* searchReasonName(SearchReason reason) {
-    switch(reason) {
-        case SearchReason::Normal: return "normal";
-        case SearchReason::Opening: return "opening";
-        case SearchReason::ImmediateWin: return "immediate_win";
-        case SearchReason::ForcedDefense: return "forced_defense";
-        case SearchReason::MultipleThreatLoss: return "multiple_threat_loss";
-        case SearchReason::Fallback: return "fallback";
-        case SearchReason::VCFProof: return "vcf_proof";
-        case SearchReason::ThreatProof: return "threat_proof";
-    }
+    for(const auto& entry:searchReasonTable)
+        if(entry.reason==reason) return entry.name;
     return "unknown";
+}
+inline bool parseSearchReason(std::string_view name,SearchReason& reason) {
+    for(const auto& entry:searchReasonTable)
+        if(name==entry.name) { reason=entry.reason; return true; }
+    return false;
 }
 inline const char* searchStatusName(SearchStatus status) {
     switch(status) {

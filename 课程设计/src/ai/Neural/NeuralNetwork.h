@@ -13,13 +13,10 @@ namespace Evaluation::quantized {
 
 using namespace Evaluation;
 
-constexpr uint32_t ArchHashBase    = 0x84a071fe;
 constexpr int      ShapeNum        = 442503;
 constexpr int      FeatureDim      = 64;
-constexpr int      PolicyDim       = 32;
 constexpr int      ValueDim        = 64;
 constexpr int      FeatDWConvDim   = 32;
-constexpr int      PolicyPWConvDim = 16;
 constexpr int      NumHeadBucket   = 1;
 
 template <int OutSize, int InSize>
@@ -51,11 +48,6 @@ struct alignas(simd::NativeAlignment) Weight
     struct HeadBucket
     {
 
-        FCWeight<PolicyDim * 2, FeatureDim> policy_pwconv_layer_l1;
-        FCWeight<PolicyPWConvDim * PolicyDim + PolicyPWConvDim, PolicyDim * 2>
-            policy_pwconv_layer_l2;
-
-
         StarBlockWeight<ValueDim, FeatureDim> value_corner;
         StarBlockWeight<ValueDim, FeatureDim> value_edge;
         StarBlockWeight<ValueDim, FeatureDim> value_center;
@@ -66,10 +58,6 @@ struct alignas(simd::NativeAlignment) Weight
         FCWeight<ValueDim, ValueDim>                  value_l2;
         FCWeight<4, ValueDim>                         value_l3;
 
-
-        float policy_output_weight[16];
-        float policy_output_bias;
-        char  __padding_to_64bytes_1[44];
     } buckets[NumHeadBucket];
 };
 
@@ -96,7 +84,6 @@ public:
 
     std::tuple<float, float, float> evaluateValue(const Weight &w);
 
-    void evaluatePolicy(const Weight &w, PolicyBuffer &policyBuffer);
 
 private:
     struct ChangeNum
@@ -139,11 +126,10 @@ public:
     ~Evaluator();
 
     void initEmptyBoard();
-    void beforeMove(const Board &board, Pos pos);
-    void afterUndo(const Board &board, Pos pos);
+    void beforeMove(const NeuralBoard &board, Pos pos);
+    void afterUndo(const NeuralBoard &board, Pos pos);
 
-    ValueType evaluateValue(const Board &board, AccLevel level);
-    void      evaluatePolicy(const Board &board, PolicyBuffer &policyBuffer, AccLevel level);
+    ValueType evaluateValue(const NeuralBoard &board, AccLevel level);
 
 private:
     struct MoveCache

@@ -1,6 +1,5 @@
 #include "Board.h"
 #include "Zobrist.h"
-#include <cassert>
 
 namespace {
 constexpr auto buildLandingIndices() {
@@ -69,8 +68,18 @@ bool Board::isCandidate(Point p) const {
     return p.isValid() && candidateBit(cellId(p.x,p.y));
 }
 
-uint8_t Board::nearbyStoneCount(Point p) const {
-    return p.isValid() ? neighborCounts_[cellId(p.x,p.y)] : 0;
+
+void Board::updateNeighborCounts(Point p,int delta) {
+    for(int dy=-BoardConst::CANDIDATE_RADIUS;dy<=BoardConst::CANDIDATE_RADIUS;++dy)
+        for(int dx=-BoardConst::CANDIDATE_RADIUS;dx<=BoardConst::CANDIDATE_RADIUS;++dx) {
+            if(dx==0 && dy==0) continue;
+            Point q(p.x+dx,p.y+dy);
+            if(!q.isValid()) continue;
+            uint8_t& count=neighborCounts_[cellId(q.x,q.y)];
+            if(delta>0) ++count;
+            else if(count>0) --count;
+            updateCandidate(q);
+        }
 }
 
 bool Board::place(Point p,Stone color) {
@@ -78,14 +87,7 @@ bool Board::place(Point p,Stone color) {
     cells_[idx(p.x,p.y)]=static_cast<int8_t>(color);
     hash_^=Zobrist::getValue(p.x,p.y,color);
     history_.push_back(p);
-    for(int dy=-BoardConst::CANDIDATE_RADIUS;dy<=BoardConst::CANDIDATE_RADIUS;++dy)
-        for(int dx=-BoardConst::CANDIDATE_RADIUS;dx<=BoardConst::CANDIDATE_RADIUS;++dx) {
-            if(dx==0 && dy==0) continue;
-            Point q(p.x+dx,p.y+dy);
-            if(!q.isValid()) continue;
-            ++neighborCounts_[cellId(q.x,q.y)];
-            updateCandidate(q);
-        }
+    updateNeighborCounts(p,1);
     updateCandidate(p);
     if(history_.size()==1) updateCandidate(Point(7,7));
     lastMove_=p;
@@ -99,15 +101,7 @@ bool Board::undo() {
     history_.pop_back();
     hash_^=Zobrist::getValue(p.x,p.y,at(p));
     cells_[idx(p.x,p.y)]=static_cast<int8_t>(Stone::Empty);
-    for(int dy=-BoardConst::CANDIDATE_RADIUS;dy<=BoardConst::CANDIDATE_RADIUS;++dy)
-        for(int dx=-BoardConst::CANDIDATE_RADIUS;dx<=BoardConst::CANDIDATE_RADIUS;++dx) {
-            if(dx==0 && dy==0) continue;
-            Point q(p.x+dx,p.y+dy);
-            if(!q.isValid()) continue;
-            uint8_t& count=neighborCounts_[cellId(q.x,q.y)];
-            if(count>0) --count;
-            updateCandidate(q);
-        }
+    updateNeighborCounts(p,-1);
     updateCandidate(p);
     if(history_.empty()) {
         candidateBits_.fill(0);
@@ -124,7 +118,10 @@ Stone Board::at(Point p) const {
 }
 
 void Board::readLandingLine(Point center,int direction,int8_t* line) const {
-    assert(center.isValid() && direction>=0 && direction<4);
+    if(!center.isValid() || direction<0 || direction>=4) {
+        for(int i=0;i<9;++i) line[i]=0;
+        return;
+    }
     const auto& offsets=landingIndices[cellId(center.x,center.y)][direction];
     for(std::size_t i=0;i<offsets.size();++i) line[i]=cells_[offsets[i]];
 }
@@ -138,8 +135,8 @@ Stone Board::checkWin() const {
     const Point last=lastMove_;
     const Stone color=at(last);
     if(color==Stone::Empty) return Stone::Empty;
-    const int dirs[4][2]={{1,0},{0,1},{1,1},{1,-1}};
-    for(const auto& dir:dirs) if(checkLine(last,dir[0],dir[1],color)) return color;
+    for(const auto& dir:LandingDirections)
+        if(checkLine(last,dir[0],dir[1],color)) return color;
     return Stone::Empty;
 }
 

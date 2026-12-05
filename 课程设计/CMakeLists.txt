@@ -12,26 +12,10 @@ option(GOMOKU_GUI "构建五子棋浏览器界面" ON)
 option(GOMOKU_STATIC_RUNTIME "Windows 构建静态链接编译器运行库" ON)
 set(THREADS_PREFER_PTHREAD_FLAG TRUE)
 find_package(Threads REQUIRED)
-if(MSVC)
-    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
-
-    if(GOMOKU_STATIC_RUNTIME)
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    else()
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-    endif()
-endif()
-
-set(tactics_sources)
-foreach(name IN ITEMS MoveGen ThreatSearch VCFSearch)
-    set(source "src/ai/ATK&DEF/${name}.cpp")
-    if(WIN32 AND CMAKE_GENERATOR MATCHES "^Ninja")
-        # 保留源码目录名，避免 cmd 拆开含 & 的对象路径。
-        set(source "${CMAKE_CURRENT_BINARY_DIR}/atk-def/${name}.cpp")
-        file(GENERATE OUTPUT "${source}" CONTENT "#include \"ai/ATK&DEF/${name}.cpp\"\n")
-    endif()
-    list(APPEND tactics_sources "${source}")
-endforeach()
+set(tactics_sources
+    src/ai/Tactics/MoveGen.cpp
+    src/ai/Tactics/ThreatSearch.cpp
+    src/ai/Tactics/VCFSearch.cpp)
 
 set(engine_sources
     src/ai/Search/AIEngine.cpp
@@ -42,15 +26,11 @@ set(engine_sources
     src/ai/Search/TranspositionTable.cpp
     ${tactics_sources}
     src/core/Board.cpp
-    src/core/GameRecord.cpp
     src/core/Zobrist.cpp)
-add_library(gobang_classic STATIC ${engine_sources})
+# RandomHex 只由宿主使用，不编进搜索子进程。
+add_library(gobang_classic STATIC ${engine_sources} src/core/RandomHex.cpp)
 target_include_directories(gobang_classic PUBLIC src)
 target_link_libraries(gobang_classic PUBLIC Threads::Threads)
-if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-
-    target_compile_options(gobang_classic PRIVATE /constexpr:steps1000000)
-endif()
 if(MINGW AND GOMOKU_STATIC_RUNTIME)
 
     target_link_options(gobang_classic INTERFACE -static)

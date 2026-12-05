@@ -1,9 +1,11 @@
 #include "web/GameSessions.h"
 #include "web/LocalServer.h"
+#include "core/RandomHex.h"
 #include <array>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -16,7 +18,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <bcrypt.h>
 #include <shellapi.h>
 
 namespace {
@@ -47,99 +48,123 @@ constexpr std::string_view jsonType="application/json; charset=utf-8";
 std::string_view resource(int id) {
     HMODULE module=GetModuleHandleW(nullptr);
     HRSRC found=FindResourceW(module,MAKEINTRESOURCEW(id),MAKEINTRESOURCEW(10));
-    if(!found) throw std::runtime_error(u8"可执行文件缺少内嵌资源，请重新构建。");
+    if(!found) throw std::runtime_error{""};
     const HGLOBAL loaded=LoadResource(module,found);
     const auto size=SizeofResource(module,found);
     const auto* bytes=static_cast<const char*>(loaded ? LockResource(loaded) : nullptr);
-    if(!bytes || !size) throw std::runtime_error(u8"无法读取内嵌资源。");
+    if(!bytes || !size) throw std::runtime_error{""};
     return {bytes,size};
 }
 
 std::wstring launchId() {
-    std::array<unsigned char,16> bytes{};
-    if(BCryptGenRandom(nullptr,bytes.data(),static_cast<ULONG>(bytes.size()),
-                       BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0)
-        throw std::runtime_error(u8"无法创建本次启动编号。");
-    std::wstring id;
-    constexpr wchar_t hex[]=L"0123456789abcdef";
-    for(const auto v:bytes) {
-        id.push_back(hex[v>>4]);
-        id.push_back(hex[v&15]);
+    const auto text=randomHex(16);
+    return {text.begin(),text.end()};
+}
+fs::path localAppData() {
+    std::array<wchar_t,32768> path{};
+    const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",path.data(),static_cast<DWORD>(path.size()));
+    return length>0 && length<path.size() ? fs::path(path.data()) : fs::temp_directory_path();
+}
+
+void cleanupDirectory(const fs::path& directory) noexcept {
+    // 子进程刚退出时文件可能还被系统短暂占用，失败后重试几次。
+    for(int attempt=0;attempt<5;++attempt) {
+        std::error_code error;
+        for(const auto* file:engineFiles) fs::remove(directory/file,error);
+        fs::remove(directory,error);
+        std::error_code check;
+        if(!fs::exists(directory,check)) return;
+        Sleep(50);
     }
-    return id;
 }
 
 class EnginePayload {
 public:
-    explicit EnginePayload(const std::wstring& id) : dir_(fs::temp_directory_path()/(L"gobang-"+id)) {
-        if(!fs::create_directory(dir_)) throw std::runtime_error(u8"临时引擎目录已存在。");
+    explicit EnginePayload(const std::wstring& id) {
+        const auto base=localAppData()/L"Gomoku"/L"engine";
+        dir_=base/cacheKey();
+        if(validCache(dir_)) return;
+
+        fs::create_directories(base);
+        const auto temporary=base/(L".tmp-"+id);
+        if(!fs::create_directory(temporary)) throw std::runtime_error{""};
         try {
             for(int i=0;i<3;++i) {
                 const auto data=resource(201+i);
-                const auto path=dir_/engineFiles[i];
+                const auto path=temporary/engineFiles[i];
                 const auto handle=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
                                               FILE_ATTRIBUTE_NORMAL,nullptr);
-                if(handle==INVALID_HANDLE_VALUE) throw std::runtime_error(u8"无法解出内嵌引擎。");
+                if(handle==INVALID_HANDLE_VALUE) throw std::runtime_error{""};
                 DWORD written=0;
                 const auto ok=WriteFile(handle,data.data(),static_cast<DWORD>(data.size()),&written,nullptr);
                 CloseHandle(handle);
-                if(!ok || written!=data.size()) throw std::runtime_error(u8"内嵌引擎写入不完整。");
+                if(!ok || written!=data.size()) throw std::runtime_error{""};
             }
         } catch(...) {
-            cleanup();
+            cleanupDirectory(temporary);
             throw;
         }
+
+        std::error_code error;
+        if(fs::exists(dir_,error)) cleanupDirectory(dir_);
+        fs::rename(temporary,dir_,error);
+        if(error) {
+            cleanupDirectory(temporary);
+            if(!validCache(dir_)) throw std::runtime_error{""};
+        }
     }
-    ~EnginePayload() { cleanup(); }
     EnginePayload(const EnginePayload&)=delete;
     EnginePayload& operator=(const EnginePayload&)=delete;
     const fs::path& directory() const { return dir_; }
 private:
-    void cleanup() noexcept {
-
-        std::error_code error;
-        for(const auto* file:engineFiles) fs::remove(dir_/file,error);
-        fs::remove(dir_,error);
+    static std::wstring cacheKey() {
+        std::wstring key=L"v1";
+        for(int i=0;i<3;++i) key+=L"-"+std::to_wstring(resource(201+i).size());
+        return key;
+    }
+    static bool validCache(const fs::path& directory) {
+        for(int i=0;i<3;++i) {
+            std::error_code error;
+            const auto path=directory/engineFiles[i];
+            if(!fs::is_regular_file(path,error) || fs::file_size(path,error)!=resource(201+i).size())
+                return false;
+        }
+        return true;
     }
     fs::path dir_;
 };
 
-fs::path records(const std::wstring& id) {
-    std::array<wchar_t,32768> path{};
-    const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",path.data(),static_cast<DWORD>(path.size()));
-    const auto base=length>0 && length<path.size() ? fs::path(path.data()) : fs::temp_directory_path();
-    return base/L"Gomoku"/L"records"/id;
-}
-
 struct Startup {
     bool browser=true;
     unsigned short port=0;
+    fs::path urlFile;
 };
 void readOptions(int argc,char** argv,Startup& args) {
     for(int i=1;i<argc;++i) {
         const std::string_view arg=argv[i];
         if(arg=="--no-browser") args.browser=false;
+        else if(arg=="--url-file" && i+1<argc) args.urlFile=argv[++i];
         else if(arg=="--port" && i+1<argc) {
             const std::string_view text=argv[++i];
             unsigned value=0;
             const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
             if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size() || value>65535)
-                throw std::runtime_error(u8"端口必须是 0 到 65535。");
+                throw std::runtime_error{""};
             args.port=static_cast<unsigned short>(value);
-        } else throw std::runtime_error(u8"用法：gobang [--no-browser] [--port 0..65535]");
+        } else throw std::runtime_error{""};
     }
 }
 
 void openBrowser(std::string_view url) {
     const std::wstring address(url.begin(),url.end());
     if(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",address.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
-        throw std::runtime_error(u8"无法打开默认浏览器。");
+        throw std::runtime_error{""};
 }
 
 void serve(Startup args) {
     const auto id=launchId();
     EnginePayload engine(id);
-    web::GameSessions sessions(engine.directory(),records(id));
+    web::GameSessions sessions(engine.directory());
     bool quitting=false;
     auto lastRequest=Clock::now();
     const auto handle=[&](std::string_view method,std::string_view path,std::string_view data) -> web::HttpReply {
@@ -166,6 +191,11 @@ void serve(Startup args) {
     };
     web::runLocalServer(args.port,handle,[&](std::string_view url) {
         std::cout<<url<<std::endl;
+        if(!args.urlFile.empty()) {
+            std::ofstream file(args.urlFile,std::ios::trunc);
+            file<<url<<'\n';
+            if(!file) throw std::runtime_error{""};
+        }
         if(args.browser) openBrowser(url);
     },[&] {
         if(quitting || (args.browser && Clock::now()-lastRequest>=std::chrono::minutes(4))) return false;
@@ -174,16 +204,7 @@ void serve(Startup args) {
     });
 }
 
-void reportError(const char* message,bool browser) {
-    std::cerr<<"Gomoku: "<<message<<'\n';
-    if(!browser) return;
-    wchar_t text[1024]{};
-    if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,message,-1,text,1024)>0)
-        MessageBoxW(nullptr,text,L"五子棋运行失败",MB_OK|MB_ICONERROR);
-    else
-        MessageBoxW(nullptr,L"程序运行失败，请检查构建环境。",L"五子棋",MB_OK|MB_ICONERROR);
-}
-}
+} // namespace
 
 int main(int argc,char** argv) {
     Startup args;
@@ -191,8 +212,7 @@ int main(int argc,char** argv) {
         readOptions(argc,argv,args);
         serve(args);
         return 0;
-    } catch(const std::exception& error) {
-        reportError(error.what(),args.browser);
+    } catch(...) {
         return 1;
     }
 }

@@ -139,10 +139,6 @@ private:
         std::vector<Rule> rules;
         if (ruleMask & 0x1)
             rules.push_back(FREESTYLE);
-        if (ruleMask & 0x2)
-            rules.push_back(STANDARD);
-        if (ruleMask & 0x4)
-            rules.push_back(RENJU);
         return rules;
     }
 

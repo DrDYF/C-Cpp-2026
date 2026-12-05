@@ -1,0 +1,11 @@
+101|index.html|text/html; charset=utf-8|web
+102|ui.css|text/css; charset=utf-8|web
+103|app.js|text/javascript; charset=utf-8|web
+104|board.js|text/javascript; charset=utf-8|web
+105|stars.js|text/javascript; charset=utf-8|web
+106|favicon.svg|image/svg+xml|web
+107|sky-streaks.js|text/javascript; charset=utf-8|web
+108|Font.ttf|font/ttf|font
+201|gobang_search_worker.exe||engine
+202|gomoku_neural_backend.dll||engine
+203|value-network.bin||weight

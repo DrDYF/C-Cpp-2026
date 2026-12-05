@@ -44,7 +44,7 @@ bool VCFSearcher::winningPoints(const Board& board,const tactical_detail::Winnin
 }
 
 bool VCFSearcher::prove(Board& board,tactical_detail::WinningPoints& points,Stone attacker,
-                        int remaining,Point rootMove,int attackPly,Point& provenMove,int& provenPly) {
+                        int remaining,Point rootMove,int attackPly,Point& provenMove,int& provenAttackMoves) {
     if(!tick()) return false;
     ++result_.nodes;
 
@@ -53,7 +53,7 @@ bool VCFSearcher::prove(Board& board,tactical_detail::WinningPoints& points,Ston
     if(!winningPoints(board,points,attacker,immediateWins)) return false;
     if(!immediateWins.empty()) {
         provenMove=rootMove.isValid()?rootMove:immediateWins.front();
-        provenPly=attackPly+1;
+        provenAttackMoves=attackPly+1;
         return true;
     }
     if(remaining<=0) return false;
@@ -100,7 +100,9 @@ bool VCFSearcher::prove(Board& board,tactical_detail::WinningPoints& points,Ston
                winningPoints(board,points,attacker,attackerWins) &&
                defenderWins.empty() && !attackerWins.empty()) {
                 if(attackerWins.size()>=2) {
+                    // 当前手制造两个以上成五点：守方挡一个，攻方还要再落一子成五。
                     proof=true;
+                    nextPly=attackPly+2;
                 } else if(remaining>1) {
 
                     const Point block=attackerWins.front();
@@ -109,7 +111,7 @@ bool VCFSearcher::prove(Board& board,tactical_detail::WinningPoints& points,Ston
                         if(board.checkWin()!=defender)
                             proof=prove(board,points,attacker,remaining-1,
                                         rootMove.isValid()?rootMove:attack,
-                                        attackPly+1,provenMove,provenPly);
+                                        attackPly+1,provenMove,provenAttackMoves);
                         points.update(block,defender,false);
                         board.undo();
                     }
@@ -121,7 +123,7 @@ bool VCFSearcher::prove(Board& board,tactical_detail::WinningPoints& points,Ston
         if(aborted_) return false;
         if(proof) {
             if(!provenMove.isValid()) provenMove=rootMove.isValid()?rootMove:attack;
-            if(provenPly==0) provenPly=nextPly;
+            if(provenAttackMoves==0) provenAttackMoves=nextPly;
             return true;
         }
     }
@@ -145,15 +147,17 @@ VCFResult VCFSearcher::find(const Board& source,Stone attacker,VCFOptions option
     Board board=source;
     tactical_detail::WinningPoints points(board);
     Point move;
-    int attackPly=0;
-    if(prove(board,points,attacker,options_.maxAttackMoves,Point{},0,move,attackPly)) {
+    int provenAttackMoves=0;
+    if(prove(board,points,attacker,options_.maxAttackMoves,Point{},0,move,provenAttackMoves)) {
         if(interrupted()) {
             result_.status=VCFStatus::Aborted;
             return result_;
         }
         result_.status=VCFStatus::Proven;
         result_.move=move;
-        result_.attackMoves=attackPly;
+        result_.attackMoves=provenAttackMoves;
+        // 进攻方先手，k 次进攻对应 k 手进攻 + k-1 手防守，共 2k-1 个半回合。
+        result_.provenPlies=provenAttackMoves>0 ? 2*provenAttackMoves-1 : 0;
     } else if(aborted_) result_.status=VCFStatus::Aborted;
     return result_;
 }

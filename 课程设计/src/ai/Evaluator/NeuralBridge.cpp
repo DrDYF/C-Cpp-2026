@@ -8,14 +8,13 @@
 namespace Config {
 
 float ScalingFactor = 200.0f;
-Eval EVALS[RULE_NB + 1][PCODE_NB]{};
-Pattern4Score P4SCORES[RULE_NB + 1][PCODE_NB]{};
+Pattern4Score P4SCORES[PCODE_NB]{};
 CandidateRange DefaultCandidateRange = CandidateRange::SQUARE3_LINE4;
 }
 
 struct NeuralHandle {
     static constexpr int Size=15;
-    Board board{Size};
+    NeuralBoard board{Size};
     Evaluation::quantized::Evaluator evaluator;
     std::array<unsigned char,Size*Size> history{};
     unsigned length=0;
@@ -46,7 +45,7 @@ int gomoku_neural_eval(NeuralHandle* h,const unsigned char* moves,unsigned n,Neu
         while(common<h->length && common<n && moves[common]==h->history[common]) ++common;
         while(h->length>common) {
             const auto p=h->board.getLastMove();
-            h->board.undo<FREESTYLE,Board::MoveType::NO_EVAL>();
+            h->board.undo<FREESTYLE,NeuralBoard::MoveType::NO_EVAL>();
             h->evaluator.afterUndo(h->board,p);
             --h->length;
         }
@@ -56,7 +55,7 @@ int gomoku_neural_eval(NeuralHandle* h,const unsigned char* moves,unsigned n,Neu
             const Pos p(id%NeuralHandle::Size,id/NeuralHandle::Size);
             if(h->board.get(p)!=EMPTY) return 0;
             h->evaluator.beforeMove(h->board,p);
-            h->board.move<FREESTYLE,Board::MoveType::NO_EVAL>(p);
+            h->board.move<FREESTYLE,NeuralBoard::MoveType::NO_EVAL>(p);
             h->history[h->length]=static_cast<unsigned char>(id);
         }
         const auto v=h->evaluator.evaluateValue(h->board,Evaluation::ACC_LEVEL_BEST);

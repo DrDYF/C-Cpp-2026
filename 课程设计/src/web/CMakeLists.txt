@@ -1,14 +1,34 @@
 enable_language(RC)
-set(web_assets index.html ui.css app.js board.js stars.js favicon.svg sky-streaks.js)
-list(TRANSFORM web_assets PREPEND "${PROJECT_SOURCE_DIR}/assets/web/")
-list(APPEND web_assets "${PROJECT_SOURCE_DIR}/assets/fonts/Font.ttf")
+
+# 资源清单只有一份：assets/manifest.txt。RC 用数字 ID，main.cpp 维护 8 项路径映射。
+file(STRINGS "${PROJECT_SOURCE_DIR}/assets/manifest.txt" manifest_lines)
+set(web_assets)
+set(rc_rows "")
+foreach(line IN LISTS manifest_lines)
+    if(line STREQUAL "")
+        continue()
+    endif()
+    string(REGEX MATCH "^([0-9]+)\\|([^|]*)\\|[^|]*\\|([^|]*)$" match "${line}")
+    if(NOT match)
+        message(FATAL_ERROR "资源清单行格式错误: ${line}")
+    endif()
+    set(id "${CMAKE_MATCH_1}")
+    set(name "${CMAKE_MATCH_2}")
+    set(kind "${CMAKE_MATCH_3}")
+    if(kind STREQUAL "web")
+        list(APPEND web_assets "${PROJECT_SOURCE_DIR}/assets/web/${name}")
+    elseif(kind STREQUAL "font")
+        list(APPEND web_assets "${PROJECT_SOURCE_DIR}/assets/fonts/${name}")
+    endif()
+    string(APPEND rc_rows "${id} RCDATA \"@payload_rel@/${name}\"\n")
+endforeach()
+
 set(weight "${PROJECT_SOURCE_DIR}/third_party/rapfi/value-network.bin")
 set(payload_rel "web-payload/$<CONFIG>")
 set(payload_dir "${CMAKE_CURRENT_BINARY_DIR}/${payload_rel}")
 set(payload_object "${payload_dir}/payload.obj")
-configure_file(Payload.rc.in "${CMAKE_CURRENT_BINARY_DIR}/payload.rc.in" @ONLY)
-file(GENERATE OUTPUT "${payload_dir}/payload.rc" INPUT "${CMAKE_CURRENT_BINARY_DIR}/payload.rc.in")
-
+string(REPLACE "@payload_rel@" "${payload_rel}" rc_rows "${rc_rows}")
+file(GENERATE OUTPUT "${payload_dir}/payload.rc" CONTENT "${rc_rows}")
 
 add_custom_command(OUTPUT "${payload_object}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${web_assets} "${payload_dir}"

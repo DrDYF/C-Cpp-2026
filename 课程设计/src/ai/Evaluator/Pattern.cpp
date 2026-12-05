@@ -83,13 +83,8 @@ PatternRecognizer::PatternRecognizer() { (void)shapeTable(); }
 
 ShapeType PatternRecognizer::recognizeLine(const int8_t* line,int8_t color) const {
     if(line[4]!=color) return ShapeType::NONE;
-    constexpr unsigned weight[]={1,3,9,27,0,81,243,729,2187};
-    unsigned code=0;
-    for(int i=0;i<9;++i) if(i!=4) {
-        const unsigned digit=line[i]==color ? 1 : line[i]==0 ? 0 : 2;
-        code+=digit*weight[i];
-    }
-    return static_cast<ShapeType>(shapeTable()[code]);
+    const auto pair=recognizeLandingLine(line);
+    return color==1 ? pair[0] : pair[1];
 }
 
 std::array<ShapeType,2> PatternRecognizer::recognizeLandingLine(const int8_t* line) const {
@@ -161,13 +156,7 @@ int scoreMasks(unsigned own,unsigned empty,int n) {
 }
 
 int PatternRecognizer::scoreLine(const int8_t* raw,int n,int8_t color) const {
-    if(n<5) return 0;
-    unsigned own=0,empty=0;
-    for(int i=0;i<n;++i) {
-        if(raw[i]==color) own|=1u<<i;
-        else if(raw[i]==0) empty|=1u<<i;
-    }
-    return scoreMasks(own,empty,n);
+    return scoreLinePair(raw,n)[color==1?0:1];
 }
 
 std::array<int,2> PatternRecognizer::scoreLinePair(const int8_t* raw,int n) const {

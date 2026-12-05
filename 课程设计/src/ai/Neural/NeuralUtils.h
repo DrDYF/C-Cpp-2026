@@ -49,24 +49,4 @@ bool contains(const Container &c, ElemType elem)
 
 
 
-class PRNG
-{
-public:
-    typedef uint64_t result_type;
 
-    static constexpr uint64_t min() { return 0; }
-    static constexpr uint64_t max() { return UINT64_MAX; }
-
-    explicit PRNG(uint64_t seed) : x(seed) {}
-
-    uint64_t operator()()
-    {
-        uint64_t z = (x += 0x9e3779b97f4a7c15);
-        z          = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9;
-        z          = (z ^ (z >> 27)) * 0x94d049bb133111eb;
-        return z ^ (z >> 31);
-    }
-
-private:
-    uint64_t x;
-};

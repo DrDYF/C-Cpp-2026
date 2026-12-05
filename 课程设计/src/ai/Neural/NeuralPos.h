@@ -12,7 +12,6 @@ constexpr int BOARD_BOUNDARY = 5;
 
 constexpr int MAX_BOARD_SIZE = FULL_BOARD_SIZE - 2 * BOARD_BOUNDARY;
 
-constexpr int MAX_MOVES = MAX_BOARD_SIZE * MAX_BOARD_SIZE + 1;
 
 struct Pos
 {
@@ -28,9 +27,6 @@ public:
     inline bool   valid() const { return _pos >= PASS._pos && _pos < FULL_BOARD_END._pos; }
     inline int    moveIndex() const { return y() * MAX_BOARD_SIZE + x(); }
     inline bool   isInBoard(int boardWidth, int boardHeight) const;
-
-    static int distance(Pos p1, Pos p2);
-    static int lineDistance(Pos p1, Pos p2);
 
     static const Pos NONE;
     static const Pos PASS;
@@ -110,42 +106,6 @@ inline bool Pos::isInBoard(int boardWidth, int boardHeight) const
 
 
 
-inline int Pos::distance(Pos p1, Pos p2)
-{
-    if (p1 <= Pos::NONE || p2 <= Pos::NONE)
-        return -1;
-
-    int xDist = std::abs(p1.x() - p2.x());
-    int yDist = std::abs(p1.y() - p2.y());
-    return xDist < yDist ? yDist : xDist;
-}
-
-
-
-
-
-inline int Pos::lineDistance(Pos p1, Pos p2)
-{
-    if (p1 <= Pos::NONE || p2 <= Pos::NONE)
-        return -1;
-
-    int xDelta = p1.x() - p2.x();
-    int yDelta = p1.y() - p2.y();
-
-    if (xDelta == 0)
-        return std::abs(yDelta);
-    else if (yDelta == 0 || xDelta - yDelta == 0 || xDelta + yDelta == 0)
-        return std::abs(xDelta);
-    else
-        return FULL_BOARD_SIZE;
-}
-
-template <>
-struct std::hash<Pos>
-{
-    std::size_t operator()(Pos const &p) const noexcept { return p; }
-};
-
 constexpr Direction operator+(Direction d1, Direction d2)
 {
     return Direction(int(d1) + int(d2));
@@ -161,91 +121,6 @@ constexpr Direction operator*(Direction d, int i)
 
 
 
-
-enum TransformType {
-    IDENTITY,
-    ROTATE_90,
-    ROTATE_180,
-    ROTATE_270,
-    FLIP_X,
-    FLIP_Y,
-    FLIP_XY,
-    FLIP_YX,
-    TRANS_NB
-};
-
-
-constexpr bool isRectangleTransform(TransformType t)
-{
-    return t == IDENTITY || t == ROTATE_180 || t == FLIP_X || t == FLIP_Y;
-}
-
-
-constexpr Pos applyTransform(Pos pos, int boardsize, TransformType trans)
-{
-    int x = pos.x(), y = pos.y();
-    int s = boardsize - 1;
-
-    switch (trans) {
-    case ROTATE_90:
-        return {y, s - x};
-    case ROTATE_180:
-        return {s - x, s - y};
-    case ROTATE_270:
-        return {s - y, x};
-    case FLIP_X:
-        return {x, s - y};
-    case FLIP_Y:
-        return {s - x, y};
-    case FLIP_XY:
-        return {y, x};
-    case FLIP_YX:
-        return {s - y, s - x};
-    default: return {x, y};
-    }
-}
-
-
-constexpr Pos applyTransform(Pos pos, int sizeX, int sizeY, TransformType trans)
-{
-    if (sizeX == sizeY)
-        return applyTransform(pos, sizeX, trans);
-
-    int x = pos.x(), y = pos.y();
-    int sx = sizeX - 1, sy = sizeY - 1;
-
-    switch (trans) {
-    case ROTATE_180:
-        return {sx - x, sy - y};
-    case FLIP_X:
-        return {x, sy - y};
-    case FLIP_Y:
-        return {sx - x, y};
-    default: return {x, y};
-    }
-}
-
-
-
-
-const Direction RANGE_LINE2[] = {
-    UP_LEFT * 2,
-    UP * 2,
-    UP_RIGHT * 2,
-    UP_LEFT,
-    UP,
-    UP_RIGHT,
-    LEFT * 2,
-    LEFT,
-    RIGHT * 2,
-    RIGHT,
-    DOWN_LEFT,
-    DOWN,
-    DOWN_RIGHT,
-    DOWN_LEFT * 2,
-    DOWN * 2,
-    DOWN_RIGHT * 2,
-};
 
 const Direction RANGE_SQUARE2[] = {
     UP_LEFT * 2,
@@ -358,84 +233,6 @@ const Direction RANGE_SQUARE3[] = {
     DOWN_RIGHT + DOWN * 2,
     DOWN_RIGHT * 2 + DOWN,
     DOWN_RIGHT * 3,
-};
-
-const Direction RANGE_LINE4[] = {
-    UP_LEFT * 4,
-    UP * 4,
-    UP_RIGHT * 4,
-    UP_LEFT * 3,
-    UP * 3,
-    UP_RIGHT * 3,
-    UP_LEFT * 2,
-    UP * 2,
-    UP_RIGHT * 2,
-    UP_LEFT,
-    UP,
-    UP_RIGHT,
-    LEFT * 4,
-    LEFT * 3,
-    LEFT * 2,
-    LEFT,
-    RIGHT,
-    RIGHT * 2,
-    RIGHT * 3,
-    RIGHT * 4,
-    DOWN_LEFT,
-    DOWN,
-    DOWN_RIGHT,
-    DOWN_LEFT * 2,
-    DOWN * 2,
-    DOWN_RIGHT * 2,
-    DOWN_LEFT * 3,
-    DOWN * 3,
-    DOWN_RIGHT * 3,
-    DOWN_LEFT * 4,
-    DOWN * 4,
-    DOWN_RIGHT * 4,
-};
-
-const Direction RANGE_SQUARE2_LINE4[] = {
-    UP_LEFT * 4,
-    UP * 4,
-    UP_RIGHT * 4,
-    UP_LEFT * 3,
-    UP * 3,
-    UP_RIGHT * 3,
-    UP_LEFT * 2,
-    UP_LEFT + UP,
-    UP * 2,
-    UP_RIGHT + UP,
-    UP_RIGHT * 2,
-    UP_LEFT + LEFT,
-    UP_LEFT,
-    UP,
-    UP_RIGHT,
-    UP_RIGHT + RIGHT,
-    LEFT * 4,
-    LEFT * 3,
-    LEFT * 2,
-    LEFT,
-    RIGHT,
-    RIGHT * 2,
-    RIGHT * 3,
-    RIGHT * 4,
-    DOWN_LEFT + LEFT,
-    DOWN_LEFT,
-    DOWN,
-    DOWN_RIGHT,
-    DOWN_RIGHT + RIGHT,
-    DOWN_LEFT * 2,
-    DOWN_LEFT + DOWN,
-    DOWN * 2,
-    DOWN_RIGHT + DOWN,
-    DOWN_RIGHT * 2,
-    DOWN_LEFT * 3,
-    DOWN * 3,
-    DOWN_RIGHT * 3,
-    DOWN_LEFT * 4,
-    DOWN * 4,
-    DOWN_RIGHT * 4,
 };
 
 const Direction RANGE_SQUARE3_LINE4[] = {

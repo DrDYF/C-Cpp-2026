@@ -4,7 +4,6 @@
 #include "NeuralUtils.h"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 
 constexpr uint32_t PCODE_NB = combineNumber(PATTERN_NB, 4);
@@ -32,12 +31,10 @@ struct Pattern4Score
     };
     ScoreProxy operator[](size_t idx)
     {
-        assert(idx < 2);
         return ScoreProxy {*this, idx != 0};
     }
     Score operator[](size_t idx) const
     {
-        assert(idx < 2);
         return Score(idx != 0 ? _scoreOppo : _scoreSelf);
     }
     Score          scoreSelf() const { return (Score)_scoreSelf; }
@@ -50,25 +47,12 @@ static_assert(sizeof(Pattern4Score) == sizeof(int32_t));
 namespace Config {
 
 extern float               ScalingFactor;
-extern Eval                EVALS[RULE_NB + 1][PCODE_NB];
-extern Pattern4Score       P4SCORES[RULE_NB + 1][PCODE_NB];
+extern Pattern4Score       P4SCORES[PCODE_NB];
 extern CandidateRange      DefaultCandidateRange;
 
-constexpr int tableIndex(Rule r, Color c)
+inline Pattern4Score getP4Score(PatternCode pcode)
 {
-    return r + (r == Rule::RENJU ? c : 0);
-}
-
-inline Value getValueBlack(Rule R, PatternCode pcodeBlack, PatternCode pcodeWhite)
-{
-    Value valueBlack = (Value)EVALS[tableIndex(R, BLACK)][pcodeBlack];
-    Value valueWhite = (Value)EVALS[tableIndex(R, WHITE)][pcodeWhite];
-    return valueBlack - valueWhite;
-}
-
-inline Pattern4Score getP4Score(Rule R, Color C, PatternCode pcode)
-{
-    return P4SCORES[tableIndex(R, C)][pcode];
+    return P4SCORES[pcode];
 }
 
 inline Value winRateToValue(float winRate)

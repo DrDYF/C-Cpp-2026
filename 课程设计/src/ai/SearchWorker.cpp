@@ -2,19 +2,28 @@
 #include "ai/Search/ChallengerPolicy.h"
 #include "ai/Search/Search.h"
 #include "ai/Evaluator/NeuralBridge.h"
+#include "ai/WorkerProtocol.h"
+
 #include <array>
-#include <charconv>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
-#include <iostream>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <vector>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 namespace {
+
 class NeuralValueAdapter final : public NeuralLeafValue {
 public:
     explicit NeuralValueAdapter(const std::filesystem::path& path)
@@ -26,115 +35,179 @@ public:
         std::array<unsigned char,225> moves;
         const auto& history=board.getHistory();
         for(std::size_t i=0;i<history.size();++i)
-            moves[i]=static_cast<unsigned char>(history[i].x+15*history[i].y);
+            moves[i]=static_cast<unsigned char>(history[i].x+BoardConst::SIZE*history[i].y);
         NeuralResult raw{};
-
         if(!gomoku_neural_eval(handle_.get(),moves.data(),static_cast<unsigned>(history.size()),&raw))
             throw std::runtime_error("quantized inference failed");
         return raw.score;
     }
+
 private:
     std::unique_ptr<NeuralHandle,void(*)(NeuralHandle*) noexcept> handle_;
 };
 
-bool triple(const std::string& line, Point& p, int& field) {
-    std::istringstream row(line);
-    char c,d;
-    return (row>>p.x>>c>>p.y>>d>>field) && c==',' && d==',' && p.isValid() &&
-           (field==1 || field==2) && (row>>std::ws).eof();
-}
-bool integer(const std::string& s,int& value) {
-    const auto r=std::from_chars(s.data(),s.data()+s.size(),value);
-    return r.ec==std::errc{} && r.ptr==s.data()+s.size();
-}
+class WorkerServer {
+public:
+    explicit WorkerServer(const std::filesystem::path& weights)
+        : valueModel_(weights)
+        , options_(challenger::productionOptions()) {
+        options_.neuralValue=&valueModel_;
+        options_.neuralValueScale=4;
+        options_.neuralValueMargin=4028;
+    }
 
-int run() {
-    NeuralValueAdapter valueModel("value-network.bin");
-    auto options=challenger::productionOptions();
-    options.neuralValue=&valueModel;
-    options.neuralValueScale=4;
-    options.neuralValueMargin=4028;
-    int ms=60000;
-    std::unique_ptr<AIEngine> engine;
-    bool rootCleared=false;
-    const std::function<void(Point,int)> rootProgress=[&](Point point,int completedDepth) {
-        rootCleared=!point.isValid();
-        std::cout<<"MESSAGE root "<<point.x<<' '<<point.y<<' '<<completedDepth<<'\n'<<std::flush;
-    };
-    for(std::string line;std::getline(std::cin,line);) {
-        if(!line.empty() && line.back()=='\r') line.pop_back();
-        if(line=="END") break;
-        if(line=="START 15" || (line=="RESTART" && engine)) {
-            engine=std::make_unique<AIEngine>();
-            std::cout<<"OK\n"<<std::flush; continue;
-        }
-        if(line.rfind("INFO ",0)==0) {
-            std::istringstream info(line.substr(5));
-            std::string key,text; int value=0;
-            info>>key>>text;
-            if(key=="ui_root_progress") {
-                if(text=="0" || text=="1") options.rootProgress=text=="1" ? &rootProgress : nullptr;
-                else std::cout<<"ERROR unsupported configuration\n"<<std::flush;
-                continue;
+    int run() {
+        for(;;) {
+            ai::worker::Request request{};
+            if(!readExact(&request,sizeof(request))) return 0;
+            if(request.magic!=ai::worker::Magic || request.version!=ai::worker::Version) {
+                sendError("protocol version mismatch");
+                return 1;
             }
-            if(key=="timeout_turn" && integer(text,value) && value>0) ms=value;
-            else if(key=="timeout_turn" || (key=="rule" && text!="0") ||
-                    (key=="thread_num" && text!="1"))
-                std::cout<<"ERROR unsupported configuration\n"<<std::flush;
-            continue;
+            try {
+                switch(request.command) {
+                    case ai::worker::Command::Start: handleStart(request); break;
+                    case ai::worker::Command::Search: handleSearch(request); break;
+                    case ai::worker::Command::Quit: return 0;
+                    default: sendError("unsupported command"); break;
+                }
+            } catch(const std::exception& error) {
+                sendError(error.what());
+            }
         }
-        if(!engine || (line!="BOARD" && line!="BEGIN")) {
-            std::cout<<"UNKNOWN unsupported command\n"<<std::flush; continue;
+    }
+
+private:
+    bool readExact(void* data,std::size_t bytes) {
+        auto* cursor=static_cast<char*>(data);
+        const auto input=GetStdHandle(STD_INPUT_HANDLE);
+        while(bytes) {
+            DWORD count=0;
+            if(!ReadFile(input,cursor,static_cast<DWORD>(bytes),&count,nullptr) || !count)
+                return false;
+            cursor+=count;
+            bytes-=count;
         }
+        return true;
+    }
+
+    bool writeExact(const void* data,std::size_t bytes) {
+        const auto* cursor=static_cast<const char*>(data);
+        const auto output=GetStdHandle(STD_OUTPUT_HANDLE);
+        while(bytes) {
+            DWORD written=0;
+            if(!WriteFile(output,cursor,static_cast<DWORD>(bytes),&written,nullptr) || !written)
+                return false;
+            cursor+=written;
+            bytes-=written;
+        }
+        return true;
+    }
+
+    void sendReply(const ai::worker::Reply& reply) {
+        auto copy=reply;
+        copy.magic=ai::worker::Magic;
+        if(!writeExact(&copy,sizeof(copy))) throw std::runtime_error("worker output closed");
+    }
+
+    void sendReady() {
+        ai::worker::Reply reply{};
+        reply.type=ai::worker::ReplyType::Ready;
+        reply.status=1;
+        sendReply(reply);
+    }
+
+    void sendError(const char* text) {
+        ai::worker::Reply reply{};
+        reply.type=ai::worker::ReplyType::Error;
+        std::snprintf(reply.error,sizeof(reply.error),"%s",text?text:"worker error");
+        sendReply(reply);
+    }
+
+    void sendProgress(Point point,int depth) {
+        ai::worker::Reply reply{};
+        reply.type=ai::worker::ReplyType::Progress;
+        reply.x=point.isValid()?static_cast<int8_t>(point.x):-1;
+        reply.y=point.isValid()?static_cast<int8_t>(point.y):-1;
+        reply.depth=static_cast<int16_t>(depth);
+        sendReply(reply);
+    }
+
+    void handleStart(const ai::worker::Request& request) {
+        if(request.boardSize!=BoardConst::SIZE || request.rule!=0 || request.threads!=1) {
+            sendError("unsupported worker configuration");
+            return;
+        }
+        engine_=std::make_unique<AIEngine>();
+        rootCleared_=false;
+        sendReady();
+    }
+
+    void handleSearch(const ai::worker::Request& request) {
+        if(!engine_) { sendError("search before start"); return; }
+        if(request.moveCount>225) { sendError("invalid move count"); return; }
+
         Board board;
-        bool valid=true;
-        if(line=="BOARD") {
-            std::vector<Point> own,other;
-            bool ended=false;
-            while(std::getline(std::cin,line)) {
-                if(!line.empty() && line.back()=='\r') line.pop_back();
-                if(line=="DONE") { ended=true; break; }
-                Point p; int field=0;
-                if(!triple(line,p,field) || own.size()+other.size()>=225) valid=false;
-                else (field==1 ? own : other).push_back(p);
-            }
-            // 协议编号 1 表示搜索方，不固定为黑棋。
-            valid=valid && ended && (own.size()==other.size() || own.size()+1==other.size());
-            const auto& black=own.size()==other.size()?own:other;
-            const auto& white=own.size()==other.size()?other:own;
-            for(std::size_t i=0;valid && i<black.size();++i) {
-                valid=board.place(black[i],Stone::Black);
-                if(valid && i<white.size()) valid=board.place(white[i],Stone::White);
+        for(std::size_t i=0;i<request.moveCount;++i) {
+            const auto& move=request.moves[i];
+            const auto side=i%2==0?Stone::Black:Stone::White;
+            if(move.side!=static_cast<uint8_t>(side) ||
+               !board.place(Point(move.x,move.y),side)) {
+                sendError("invalid position");
+                return;
             }
         }
-        if(!valid || board.checkWin()!=Stone::Empty || board.getHistory().size()==225) {
-            std::cout<<"ERROR invalid position\n"<<std::flush; continue;
+        if(board.checkWin()!=Stone::Empty || board.getHistory().size()==225) {
+            sendError("terminal position");
+            return;
         }
-        rootCleared=false;
+
+        rootCleared_=false;
+        rootProgress_=[this](Point point,int depth) {
+            rootCleared_=!point.isValid();
+            sendProgress(point,depth);
+        };
+        options_.rootProgress=request.rootProgress?&rootProgress_:nullptr;
+
         const auto start=std::chrono::steady_clock::now();
-        const auto result=engine->think(board,ms,nullptr,options);
+        const auto result=engine_->think(board,request.budgetMs,nullptr,options_);
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now()-start).count();
 
-        if(options.rootProgress && !rootCleared) rootProgress(Point{},0);
-        if(result.status!=SearchStatus::Move || !result.move.isValid() || board.at(result.move)!=Stone::Empty)
-            std::cout<<"ERROR engine returned no legal move\n";
-        else std::cout<<"MESSAGE local "<<result.depth<<' '<<result.nodes<<' '<<elapsed<<' '
-                      <<searchReasonName(result.reason)<<' '<<result.score<<' '<<result.provenPlies
-                      <<'\n'<<result.move.x<<','<<result.move.y<<'\n';
-        std::cout<<std::flush;
+        if(options_.rootProgress && !rootCleared_) sendProgress(Point{},0);
+        if(result.status!=SearchStatus::Move || !result.move.isValid() || board.at(result.move)!=Stone::Empty) {
+            sendError("engine returned no legal move");
+            return;
+        }
+
+        ai::worker::Reply reply{};
+        reply.type=ai::worker::ReplyType::Result;
+        reply.status=static_cast<uint8_t>(result.status);
+        reply.reason=static_cast<uint8_t>(result.reason);
+        reply.x=static_cast<int8_t>(result.move.x);
+        reply.y=static_cast<int8_t>(result.move.y);
+        reply.depth=static_cast<int16_t>(result.depth);
+        reply.score=result.score;
+        reply.provenPlies=result.provenPlies;
+        reply.nodes=result.nodes;
+        reply.elapsedMs=elapsed;
+        sendReply(reply);
     }
-    return 0;
-}
-}
+
+    NeuralValueAdapter valueModel_;
+    SearchOptions options_;
+    std::unique_ptr<AIEngine> engine_;
+    std::function<void(Point,int)> rootProgress_;
+    bool rootCleared_=false;
+};
+
+} // namespace
 
 int main() {
-    std::ios::sync_with_stdio(false);
-    std::cin.tie(nullptr);
     try {
-        return run();
-    } catch(const std::exception& error) {
-        std::cout<<"ERROR "<<error.what()<<'\n'<<std::flush;
+        WorkerServer server("value-network.bin");
+        return server.run();
+    } catch(...) {
         return 1;
     }
 }

@@ -18,6 +18,7 @@ struct VCFResult {
     VCFStatus status=VCFStatus::NotProven;
     Point move;
     int attackMoves=0;
+    int provenPlies=0;  // 双方各落一子算一个半回合，与 SearchResult::provenPlies 一致
     long long nodes=0;
     long long workUnits=0;
 };
@@ -30,7 +31,7 @@ public:
                    const std::atomic<bool>* cancel=nullptr);
 private:
     bool prove(Board& board,tactical_detail::WinningPoints& points,Stone attacker,int remaining,
-               Point rootMove,int attackPly,Point& provenMove,int& provenPly);
+               Point rootMove,int attackPly,Point& provenMove,int& provenAttackMoves);
     bool winningPoints(const Board& board,const tactical_detail::WinningPoints& points,Stone color,
                        std::vector<Point>& wins);
     bool tick();

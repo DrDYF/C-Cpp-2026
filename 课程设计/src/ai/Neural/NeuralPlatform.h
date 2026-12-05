@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <type_traits>
 
 
@@ -256,15 +257,6 @@ constexpr NumaNodeId DefaultNumaNodeId = 0;
 
 
 
-constexpr int BindGroupThreshold = 8;
-
-
-
-
-
-
-
-NumaNodeId bindThisThread(size_t idx);
 
 }
 
@@ -320,6 +312,7 @@ LargePagePtr<T> make_unique_large_page(Args &&...args)
     static_assert(alignof(T) <= 4096,
                   "alignedLargePageAlloc() may fail for such a big alignment requirement of T");
     void *raw_memory = MemAlloc::alignedLargePageAlloc(sizeof(T));
+    if (!raw_memory) throw std::bad_alloc{};
     T    *obj        = new (raw_memory) T(std::forward<Args>(args)...);
     return LargePagePtr<T>(obj);
 }

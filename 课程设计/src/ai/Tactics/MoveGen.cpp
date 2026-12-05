@@ -5,8 +5,6 @@
 
 namespace {
 constexpr int Side=BoardConst::SIZE, Cells=Side*Side;
-int pointId(Point p) { return p.y*Side+p.x; }
-Point point(int id) { return {id%Side,id/Side}; }
 
 enum class Threat { Quiet, Three, DoubleThree, Four, FourThree, Fork };
 
@@ -36,7 +34,7 @@ bool MoveGenerator::forkBlocks(const Board& board,Stone opponent,const std::vect
         if(count<2) continue;
 
         if(count>2) ends.reset();
-        ends.set(pointId(threat));
+        ends.set(pointToId(threat));
         if(found) blocks&=ends;
         else { blocks=ends; found=true; }
         if(blocks.none()) break;
@@ -49,9 +47,9 @@ bool MoveGenerator::fourThreeBlocks(const Board& board,Stone opponent,const std:
     bool found=false;
     for(Point threat:threats) {
         MoveMask replies;
-        replies.set(pointId(threat));
+        replies.set(pointToId(threat));
         const auto& analysis=evaluator_.readGeneratedAnalysis(board,threat)[side];
-        const auto& shapes=evaluator_.moveShapes_[pointId(threat)];
+        const auto& shapes=evaluator_.moveShapes_[pointToId(threat)];
 
         for(int d=0;d<4;++d) {
             const auto shape=shapes[d][side];
@@ -63,7 +61,7 @@ bool MoveGenerator::fourThreeBlocks(const Board& board,Stone opponent,const std:
             for(int i=0;i<9;++i) if(line[i]==0) {
                 line[i]=static_cast<int8_t>(side==0 ? Stone::White : Stone::Black);
                 if(evaluator_.pattern_.recognizeLine(line,line[4])!=shape)
-                    replies.set(pointId({threat.x+(i-4)*direction[0],threat.y+(i-4)*direction[1]}));
+                    replies.set(pointToId({threat.x+(i-4)*direction[0],threat.y+(i-4)*direction[1]}));
                 line[i]=0;
             }
         }
@@ -91,7 +89,7 @@ std::vector<Point> MoveGenerator::generateMoves(const Board& board,Stone color,i
     std::vector<Point> openFourThreats;
     std::vector<Point> fourThreeThreats;
     const auto scoreMove=[&](Point p,const MoveAnalysis& analysis) {
-        if(scores) (*scores)[p.y*15+p.x]={analysis[0].score,analysis[1].score};
+        if(scores) (*scores)[pointToId(p)]={analysis[0].score,analysis[1].score};
         const int attack=analysis[own].score, defense=analysis[1-own].score;
         int tier;
         bool retainFork=false;
@@ -99,8 +97,7 @@ std::vector<Point> MoveGenerator::generateMoves(const Board& board,Stone color,i
             tier=attack>=ShapeScore::FIVE ? 0 : defense>=ShapeScore::FIVE ? 1 :
                  defense>=ShapeScore::BLOCKED_FOUR ? 2 : attack>=ShapeScore::BLOCKED_FOUR ? 3 : 4;
         } else {
-            tier=analysis[own].five ? 0 : analysis[1-own].five ? 1 :
-                 analysis[1-own].fours>0 ? 2 : analysis[own].fours>0 ? 3 : 4;
+            tier=structuralTier(analysis,own);
 
             retainFork=analysis[own].openFours>0 || analysis[own].fours>1;
             if(defend) {
@@ -110,7 +107,7 @@ std::vector<Point> MoveGenerator::generateMoves(const Board& board,Stone color,i
                 else if(tacticalDefense && enemy.fours==1 && enemy.threes>0) fourThreeThreats.push_back(p);
             }
         }
-        int score=attack+defense*11/10;
+        int score=combineScore(attack,defense);
         score=score*4+28-(std::abs(p.x-7)+std::abs(p.y-7));
         scored.push_back({p,score,tier,retainFork});
     };
@@ -129,7 +126,7 @@ std::vector<Point> MoveGenerator::generateMoves(const Board& board,Stone color,i
 
         for(const auto& candidate:scored) {
             const auto& attack=evaluator_.readGeneratedAnalysis(board,candidate.move)[own];
-            if(attack.fours>0) defenseStage.set(pointId(candidate.move));
+            if(attack.fours>0) defenseStage.set(pointToId(candidate.move));
         }
         if(tacticalDefense) {
 
@@ -145,7 +142,7 @@ std::vector<Point> MoveGenerator::generateMoves(const Board& board,Stone color,i
     // 候选限宽不能丢掉必防点和优先强制着。
     const int retainedTier=mode==MoveTierMode::Structural && tailPolicy==MoveTailPolicy::KeepForcingFours ? 3 : 2;
     auto end=std::partition(middle,scored.end(),[&](const ScoredMove& m) {
-        return m.tier<=retainedTier || m.retainFork || (staged && defenseStage.test(pointId(m.move)));
+        return m.tier<=retainedTier || m.retainFork || (staged && defenseStage.test(pointToId(m.move)));
     });
     std::sort(middle,end,less);
     if(omittedFourThree && mode==MoveTierMode::Structural) {
@@ -162,10 +159,10 @@ std::vector<Point> MoveGenerator::generateMoves(const Board& board,Stone color,i
     result.reserve(end-scored.begin());
     if(staged) {
         for(auto it=scored.begin();it!=end;++it)
-            if(defenseStage.test(pointId(it->move))) result.push_back(it->move);
+            if(defenseStage.test(pointToId(it->move))) result.push_back(it->move);
     }
     for(auto it=scored.begin();it!=end;++it)
-        if(!staged || !defenseStage.test(pointId(it->move))) result.push_back(it->move);
+        if(!staged || !defenseStage.test(pointToId(it->move))) result.push_back(it->move);
     return result;
 }
 
@@ -179,7 +176,7 @@ InitiativeSelection MoveGenerator::pickInitiativeMoves(const Board& board,Stone 
     MoveMask wins[2], counters;
     std::vector<Point> possibleForks;
     evaluator_.forEachCandidateAnalysis(board,[&](Point p,const MoveAnalysis& a) {
-        const int id=pointId(p);
+        const int id=pointToId(p);
         ids[count++]=static_cast<std::uint8_t>(id);
         auto& b=bids[id];
         b={{grade(a[0]),grade(a[1])},{a[0].score,a[1].score},
@@ -194,7 +191,7 @@ InitiativeSelection MoveGenerator::pickInitiativeMoves(const Board& board,Stone 
         const bool canWin=wins[own].any();
         result.phase=canWin ? InitiativePhase::WinNow : InitiativePhase::BlockFive;
         const auto& required=wins[canWin ? own : other];
-        for(int i=0;i<count;++i) if(required.test(ids[i])) result.moves.push_back(point(ids[i]));
+        for(int i=0;i<count;++i) if(required.test(ids[i])) result.moves.push_back(idToPoint(ids[i]));
         return result;
     }
 
@@ -220,7 +217,7 @@ InitiativeSelection MoveGenerator::pickInitiativeMoves(const Board& board,Stone 
                 return group(a)!=group(b) ? group(a)<group(b) : better(a,b,own);
             });
             result.phase=InitiativePhase::AnswerFork;
-            for(auto it=ids.begin();it!=end;++it) result.moves.push_back(point(*it));
+            for(auto it=ids.begin();it!=end;++it) result.moves.push_back(idToPoint(*it));
             return result;
         }
     }
@@ -244,7 +241,7 @@ InitiativeSelection MoveGenerator::pickInitiativeMoves(const Board& board,Stone 
         while(picked.test(lane[i])) ++i;
         const int id=lane[i++];
         picked.set(id);
-        result.moves.push_back(point(id));
+        result.moves.push_back(idToPoint(id));
         turn=1-turn;
     }
     return result;

@@ -13,7 +13,7 @@ struct ApiReply {
 
 class GameSessions {
 public:
-    GameSessions(std::filesystem::path workerDir,std::filesystem::path recordDir,int defaultLevel=5);
+    GameSessions(std::filesystem::path workerDir,int defaultLevel=5);
     ~GameSessions();
 
     void tick();

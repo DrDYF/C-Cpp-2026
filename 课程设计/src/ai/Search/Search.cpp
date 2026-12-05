@@ -8,7 +8,7 @@ constexpr int INF=SearchScore::Infinity;
 
 void sortQuiescentMoves(std::vector<ScoredMove>& forcing,const std::array<std::array<int,2>,225>& scores,int own) {
     auto oldTier=[&](Point p) {
-        const auto& pair=scores[p.y*15+p.x];
+        const auto& pair=scores[pointToId(p)];
         return pair[own]>=ShapeScore::FIVE ? 0 : pair[1-own]>=ShapeScore::FIVE ? 1 :
                pair[1-own]>=ShapeScore::BLOCKED_FOUR ? 2 : pair[own]>=ShapeScore::BLOCKED_FOUR ? 3 : 4;
     };
@@ -54,15 +54,13 @@ void Searcher::orderMoves(const Board& board,std::vector<Point>& moves,Stone col
     for(Point p:moves) {
         const auto& analysis=generated ? evaluator_.readGeneratedAnalysis(board,p) : evaluator_.analyzeMove(board,p);
         const int attack=analysis[own].score, defense=analysis[1-own].score;
-        int tier=analysis[own].five ? 0 : analysis[1-own].five ? 1 :
-                 analysis[1-own].fours>0 ? 2 : analysis[own].fours>0 ? 3 : 6;
-
-
+        int tier=structuralTier(analysis,own);
+        if(tier==4) tier=6;
         if(tier==6 && p==ttMove) tier=4;
         else if(tier==6 && ply<64 && (p==killers_[ply][0] || p==killers_[ply][1])) tier=5;
-        const int id=p.y*15+p.x;
+        const int id=pointToId(p);
         tiers[id]=tier;
-        scores[id]=attack+defense*11/10;
+        scores[id]=combineScore(attack,defense);
     }
     std::stable_sort(moves.begin(),moves.end(),[&](Point a,Point b) {
         const int ia=a.y*15+a.x, ib=b.y*15+b.x;
@@ -130,7 +128,7 @@ SearchResult Searcher::search(const Board& board,Stone color,int timeLimitMs,con
 
         auto remaining=plan->allowed;
         candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](Point p) {
-            const int id=p.y*15+p.x;
+            const int id=pointToId(p);
             if(!remaining.test(id)) return true;
             remaining.reset(id);
             return false;
@@ -253,7 +251,7 @@ int Searcher::quiesce(Board& board,Stone color,int alpha,int beta,int ply,int re
         if(attack>=ShapeScore::FIVE) ownWins.push_back(move);
         if(defense>=ShapeScore::FIVE) opponentWins.push_back(move);
         else if(attack>=ShapeScore::BLOCKED_FOUR || defense>=ShapeScore::BLOCKED_FOUR)
-            forcing.push_back({move,attack+defense*11/10});
+            forcing.push_back({move,combineScore(attack,defense)});
     }
     if(!ownWins.empty()) return SearchScore::Mate-(ply+1);
     if(opponentWins.size()>1) return -SearchScore::Mate+(ply+2);

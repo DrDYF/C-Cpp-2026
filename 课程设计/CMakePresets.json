@@ -12,8 +12,10 @@
             "binaryDir": "${sourceDir}/build/desktop",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "GOMOKU_GUI": "ON"
-            }
+                "GOMOKU_GUI": "ON",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+            },
+            "generator": "Ninja"
         }
     ],
     "buildPresets": [
@@ -21,7 +23,9 @@
             "name": "desktop",
             "configurePreset": "desktop",
             "configuration": "Release",
-            "targets": ["gobang"]
+            "targets": [
+                "gobang"
+            ]
         }
     ]
 }

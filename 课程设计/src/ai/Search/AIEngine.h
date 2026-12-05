@@ -1,16 +1,16 @@
 #pragma once
 #include "core/Board.h"
 #include "ai/Evaluator/Evaluator.h"
-#include "ai/ATK&DEF/MoveGen.h"
+#include "ai/Tactics/MoveGen.h"
 #include "Search.h"
-#include "ai/ATK&DEF/VCFSearch.h"
-#include "ai/ATK&DEF/ThreatSearch.h"
+#include "ai/Tactics/VCFSearch.h"
+#include "ai/Tactics/ThreatSearch.h"
 
 class AIEngine {
 public:
     AIEngine();
-    SearchResult think(const Board& board,int timeLimitMs=1500,const std::atomic<bool>* cancel=nullptr,
-                       SearchOptions options=SearchOptions{});
+    SearchResult think(const Board& board,int timeLimitMs,const std::atomic<bool>* cancel,
+                       const SearchOptions& options);
 private:
     Evaluator evaluator_;
     MoveGenerator moveGen_;

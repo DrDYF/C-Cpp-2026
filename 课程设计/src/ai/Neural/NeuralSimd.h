@@ -2198,7 +2198,6 @@ T *zero(T *output)
 {
     static_assert(std::is_integral_v<T> || std::is_same_v<T, float>);
     static_assert(isAlignSizeOK(Alignment));
-    assert(isPtrAligned<Alignment>(output));
 
     typedef detail::VecBatch<Size, T, Inst>          B;
     typedef detail::VecLoadStore<T, Alignment, Inst> LS;
@@ -2220,8 +2219,6 @@ T *copy(T *output, const T *input)
 {
     static_assert(std::is_integral_v<T> || std::is_same_v<T, float>);
     static_assert(isAlignSizeOK(Alignment));
-    assert(isPtrAligned<Alignment>(output));
-    assert(isPtrAligned<Alignment>(input));
 
     typedef detail::VecBatch<Size, T, Inst>          B;
     typedef detail::VecLoadStore<T, Alignment, Inst> LS;
@@ -2241,9 +2238,6 @@ T *add(T *output, const T *input0, const T *input1)
 {
     static_assert(std::is_integral_v<T> || std::is_same_v<T, float>);
     static_assert(isAlignSizeOK(Alignment));
-    assert(isPtrAligned<Alignment>(output));
-    assert(isPtrAligned<Alignment>(input0));
-    assert(isPtrAligned<Alignment>(input1));
 
     typedef detail::VecBatch<Size, T, Inst>          B;
     typedef detail::VecLoadStore<T, Alignment, Inst> LS;
@@ -2362,11 +2356,6 @@ AccType *linear(AccType         *output,
     static_assert(std::is_same_v<InputType, int8_t> || std::is_same_v<InputType, int16_t>,
                   "Only int8_t or int16_t input is supported");
     static_assert(isAlignSizeOK(Alignment));
-    assert(isPtrAligned<Alignment>(output));
-    assert(isPtrAligned<Alignment>(input));
-    assert(isPtrAligned<Alignment>(weight));
-    if constexpr (Bias)
-        assert(isPtrAligned<Alignment>(bias));
 
     typedef detail::Affine<OutSize, InSize, InputType, Alignment, Inst> Affine;
     Affine::template forward<SignedInput, Bias, PreReLU, PostReLU>(output, input, weight, bias);
@@ -2384,8 +2373,6 @@ template <int             Size,
 int8_t *crelu(int8_t output[Size], const int32_t input[Size])
 {
     static_assert(isAlignSizeOK(Alignment));
-    assert(isPtrAligned<Alignment>(output));
-    assert(isPtrAligned<Alignment>(input));
     static_assert(isPowerOfTwo(Divisor), "divisor must be a power of two");
     constexpr int Log2Divisor = floorLog2(Divisor);
 
@@ -2444,8 +2431,6 @@ template <int             Size,
 int16_t *crelu(int16_t output[Size], const int32_t input[Size])
 {
     static_assert(isAlignSizeOK(Alignment));
-    assert(isPtrAligned<Alignment>(output));
-    assert(isPtrAligned<Alignment>(input));
     static_assert(isPowerOfTwo(Divisor), "divisor must be a power of two");
     constexpr int Log2Divisor = floorLog2(Divisor);
 
