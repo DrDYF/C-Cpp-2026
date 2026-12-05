@@ -230,7 +230,7 @@ function render() {
   const meter = document.querySelector(".cpu-ring");
   if (cpu == null) meter.removeAttribute("aria-valuenow");
   else meter.setAttribute("aria-valuenow", cpu);
-  $("busy-count").textContent = `${state?.thinking ?? 0} 局正在思考`;
+  $("busy-count").textContent = `${state?.thinking ?? 0} 进行中`;
   $("game-title").textContent = game?.name || "五子棋";
 
   const phase = closed ? "" : game?.phase ?? "";
