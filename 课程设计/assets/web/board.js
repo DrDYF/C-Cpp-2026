@@ -127,7 +127,7 @@ export function renderWinChart(game) {
   const ai = game?.aiWinEstimate;
   const hasEstimate = Number.isFinite(ai);
   document.getElementById("win-chart-title").textContent = game?.finished
-    ? (ai === 50 ? "和棋" : "对局结果") : "估算胜率";
+    ? (ai === 50 ? "和棋" : "对局结果") : "胜率";
   document.getElementById("win-ai").textContent = hasEstimate ? `${ai}%` : "--";
   document.getElementById("win-player").textContent = hasEstimate ? `${100 - ai}%` : "--";
   document.getElementById("win-pie").classList.toggle("has-estimate", hasEstimate);

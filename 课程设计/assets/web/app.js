@@ -220,6 +220,11 @@ function syncLevels(source) {
   if (Number(levelSlider.value) > levels.length - 1) levelSlider.value = String(levels.length - 1);
 }
 
+function renderLevelBadge(level) {
+  $("level-name").textContent = levels[level][0];
+  difficulty.dataset.ultra = String(level === levels.length - 1);
+}
+
 function render() {
   const game = current;
   syncLevels(state?.levels);
@@ -254,9 +259,10 @@ function render() {
   $("quit").disabled = blocked;
   $("retry").disabled = blocked;
   const level = game?.level ?? levels.length - 1;
-  $("level-name").textContent = levels[level][0];
+  // 轮询返回的是已保存的档位，不能覆盖拖动或提交中的预览。
+  const previewing = game?.id === levelGameId && (levelPointer !== null || savingLevel);
+  renderLevelBadge(previewing ? levelSlider.valueAsNumber : level);
   const ultra = level === levels.length - 1;
-  difficulty.dataset.ultra = String(ultra);
 
   if (closed || game || selected == null) {
     const showStreaks = !closed && !!game && ultra;
@@ -489,6 +495,7 @@ function previewLevel(index, position = index) {
   levelSlider.value = index;
   levelSlider.setAttribute("aria-valuetext", `${name}，${seconds} 秒`);
   $("difficulty-title").textContent = name;
+  renderLevelBadge(index);
   levelControl.style.setProperty("--level-progress", position / Number(levelSlider.max));
   const ultra = String(index === Number(levelSlider.max));
   if (difficultyPanel.dataset.ultra !== ultra) {
@@ -516,7 +523,7 @@ function finishLevelDrag(event, commit) {
   if (commit) positionLevel(event);
   levelPointer = null;
   levelControl.classList.remove("dragging");
-  const level = commit ? levelSlider.valueAsNumber : (queuedLevel?.level ?? current?.level ?? 5);
+  const level = commit ? levelSlider.valueAsNumber : (queuedLevel?.level ?? current?.level ?? levels.length - 1);
   previewLevel(level);
   if (commit) commitLevel();
 }
@@ -545,7 +552,7 @@ async function saveLevel() {
       const ok = await act("level", { id, level }, () => {
         if (current?.id === id) current.level = level;
       }, $("level-error"));
-      if (!ok && current?.id === id && !queuedLevel && difficultyPanel.matches(":popover-open")) {
+      if (!ok && current?.id === id && !queuedLevel && levelPointer === null && difficultyPanel.matches(":popover-open")) {
         previewLevel(current.level);
         placeDifficulty();
       }
@@ -602,6 +609,7 @@ difficultyPanel.addEventListener("toggle", () => {
   if (!open) {
     levelPointer = null;
     levelControl.classList.remove("dragging");
+    if (!savingLevel) renderLevelBadge(current?.level ?? levels.length - 1);
     return;
   }
   placeDifficulty();
