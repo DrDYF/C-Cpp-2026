@@ -19,7 +19,7 @@ constexpr auto buildLandingIndices() {
     }
     return table;
 }
-// 盘外坐标映射到 reset 后始终为 -1 的左上填充格。
+
 constexpr auto landingIndices=buildLandingIndices();
 }
 
@@ -155,5 +155,6 @@ bool Board::checkLine(Point p,int dx,int dy,Stone color) const {
         if(!q.isValid() || at(q)!=color) break;
         ++count;
     }
+    // 自由规则下，长连也算赢。
     return count>=5;
 }

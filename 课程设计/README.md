@@ -1,80 +1,46 @@
 # 五子棋 AI（课程设计）
 
-正式经典算法版：15×15 自由规则，支持人机对弈、换色、悔棋、异步思考和棋谱记录。默认每手 60 秒。游戏使用 C++17 和仓库自带的 raylib 5.5，不依赖 Python、CUDA、模型权重或在线下载资源。
+15×15 自由规则，支持人机对弈、多局切换、悔棋、评分走势和棋谱记录。网页使用 HTML 和 CSS，星空用 Canvas 绘制，不加载背景图片。落子由本机 C++ 引擎计算，使用我方搜索和防守、神经网络估值。
 
 ## 构建环境
 
-使用完整的 `课程设计/` 目录（包含 `src/`、`engines/`、`assets/` 和 `third_party/raylib/`）。需要 CMake 3.21 或更新版本、支持 C++17 和标准线程的 C/C++ 工具链。选择 Ninja 时还需要 Ninja。
-
-| 系统 | 工具链及图形依赖 |
-| --- | --- |
-| Windows | MinGW-w64 GCC，或 Visual Studio 的 C++ 桌面工具链（MSVC、Windows SDK）。调试时使用对应的 GDB 或 Visual Studio 调试器。 |
-| Linux | GCC/Clang、OpenGL 和 X11 开发库，默认使用 X11 后端，可通过 XWayland 运行。Debian/Ubuntu 对应的开发包包括 `libgl1-mesa-dev`、`libx11-dev`、`libxrandr-dev`、`libxinerama-dev`、`libxcursor-dev`、`libxi-dev`、`libxext-dev`、`libasound2-dev`。 |
-| macOS | Xcode Command Line Tools 提供的 Apple Clang 和 SDK。使用系统的窗口及 OpenGL 框架，不需要单独安装 raylib。 |
-
-GUI 需要可用的桌面显示环境和图形驱动。只测试棋力算法时可以关闭 GUI，跳过以上图形依赖。
+当前网页版本支持 Windows x64。用完整的 `课程设计/` 源码目录构建，需要 MinGW-w64（GCC，支持 C++17）、CMake 3.21 或更新版本及 Ninja。确认 `g++`、`cmake`、`ninja` 都在 `PATH` 中。构建和运行不需要 Node.js、Python、CUDA 或联网下载。
 
 ## 用 VS Code 构建运行
 
-直接打开 **`课程设计` 文件夹**，使用 C/C++ 扩展。不要使用「生成活动文件」来单独编译 `main.cpp`，因为游戏由多个 C++ 文件和 raylib 共同链接。
+打开 **`课程设计` 文件夹**，按 `Ctrl+Shift+B` 构建 `gobang`。在「运行任务」中选「五子棋：运行游戏」，或双击 `build/vscode-web/gobang.exe`。
 
-- Windows + MinGW：让 `gcc`、`g++`、`cmake`、`ninja`、`gdb` 可从当前开发环境的 PATH 找到。按 `Ctrl+Shift+B` 构建 `gobang`，按 `F5` 选择 `五子棋：运行或调试 gobang (GCC/Clang)`。
-- Windows + MSVC：从 Visual Studio Developer PowerShell 启动 VS Code（`code .`），选择 `五子棋：MSVC 调试 (Windows)`。这一档用独立的 `build/vscode-msvc` 目录，不复用 MinGW 的缓存。
-- Linux/macOS：安装上述工具链、Ninja 和对应调试器，使用同一个 `GCC/Clang` 配置。macOS 选择 LLDB。
-
-也可以用 CLion 或 CMake Tools 打开本目录，选择对应工具链、生成器和 `gobang` 目标。
+不要使用「生成活动文件」单独编译 `main.cpp`，它需要和引擎、网页资源一起构建。
 
 ## 用命令行构建
 
-在 `课程设计/` 下执行。CMake 预设不绑定本机的编译器位置：
-
-```sh
-cmake --preset desktop
-cmake --build --preset desktop
-```
-
-Windows MinGW 如果未配置 CMake 默认生成器，第一次配置时显式选择 Ninja：
+在 `课程设计/` 下打开 PowerShell：
 
 ```powershell
-cmake --preset desktop -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+cmake --preset desktop -G Ninja -DCMAKE_CXX_COMPILER=g++
 cmake --build --preset desktop
+.\build\desktop\gobang.exe
 ```
 
-Visual Studio 或其他多配置生成器的程序通常位于 `build/desktop/Release/`；Ninja、Makefiles 等单配置生成器位于 `build/desktop/`。也可以直接使用 `cmake -S . -B build/新目录` 与 `cmake --build build/新目录 --config Release --target gobang`。切换编译器、生成器或目标架构时，请使用新的构建目录，避免复用不兼容的 CMake 缓存。
+已有旧版 CMake 缓存时，可用 `cmake --preset desktop -B build/desktop-web -G Ninja -DCMAKE_CXX_COMPILER=g++` 在新目录配置，再用 `cmake --build build/desktop-web --target gobang` 构建。
 
-启动示例（单配置构建）：
+## 本地对弈
+
+双击一个 `gobang.exe` 即可打开默认浏览器，应用只监听本机 `127.0.0.1`。网页资源已内嵌；运行时把引擎进程、神经网络推理 DLL 和预解压的权重写到随机临时目录，正常退出时回收。不需要另放权重，也不需要解压工具。
+
+左侧管理对局，切换时已开始的搜索继续进行。棋盘下方的 Alert Einstein 档位胶囊可打开滑条：入门 0.5 秒、初级 3 秒、中级 7 秒、高级 15 秒、宗师 20 秒和 GomoCup 60 秒（比赛档）。默认 GomoCup，调整从下一手 AI 搜索生效。两条曲线显示搜索评分，不是胜率。
+
+棋盘与会话在本地程序运行期间保留，刷新网页不会清空。退出后，会话列表不恢复，棋谱保存在 `%LOCALAPPDATA%\Gomoku\records\<launch-id>\`。要结束本地服务，请使用网页侧栏的「退出五子棋」。
+
+手动指定本机端口并禁止自动打开浏览器：
 
 ```powershell
-.\build\desktop\gobang.exe --think-seconds 60
+$urlFile = Join-Path $env:TEMP 'gobang-url.txt'
+Start-Process -FilePath '.\build\desktop\gobang.exe' -ArgumentList '--no-browser','--port','8080' `
+    -WindowStyle Hidden -RedirectStandardOutput $urlFile
 ```
 
-```sh
-./build/desktop/gobang --think-seconds 60
-```
-
-`--think-seconds` 可改成正整数秒数，不传则为 60。Windows 默认请求静态链接编译器运行库（`GOMOKU_STATIC_RUNTIME=ON`），减少脱离编译环境后的 DLL 依赖。如果所用工具链缺少静态运行库，可设置 `-DGOMOKU_STATIC_RUNTIME=OFF`，并在相应的运行库环境中启动。不能仅凭静态链接选项认定已通过干净系统验收。
-
-构建时会把字体及其许可复制到可执行文件旁的 `assets/fonts/`。移动游戏时保留此目录；棋谱写入可执行文件旁的 `records/`，请使用可写目录。如果尚未安装构建所需环境，请先准备工具链和对应系统开发包；不要运行 `tools/package.ps1` 或其他历史发布脚本来构建源码。
-
-## 回归测试
-
-无界面经典算法测试：
-
-```sh
-cmake --preset core-tests
-cmake --build --preset core-tests
-ctest --preset core-tests
-```
-
-在有桌面显示环境的机器上，额外运行完整 GUI 测试：
-
-```sh
-cmake --preset desktop-tests
-cmake --build --preset desktop-tests
-ctest --preset desktop-tests
-```
-
-这两个预设同样允许在首次配置时选择所需生成器和编译器。GUI 回归在新建的中文、含空格的目录下，从另一个无资源的工作目录启动测试程序，检查字体、落子、异步取消和棋谱。Windows 静态运行库构建还会使用只包含系统目录的 PATH。测试产物留在相应构建目录，不需要发布包。
+启动后用 `Get-Content -LiteralPath $urlFile` 查看完整地址，再在浏览器中打开。地址包含随机路径，不能只访问端口根地址。`--port` 支持 `0` 至 `65535`，省略或传 `0` 时自动选择空闲端口。`--no-browser` 模式不会因空闲自动退出。
 
 ## 参考
 

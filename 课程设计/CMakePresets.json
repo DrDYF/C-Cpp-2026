@@ -12,26 +12,7 @@
             "binaryDir": "${sourceDir}/build/desktop",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
-                "GOMOKU_GUI": "ON",
-                "BUILD_TESTING": "OFF"
-            }
-        },
-        {
-            "name": "desktop-tests",
-            "inherits": "desktop",
-            "displayName": "Game and all regressions",
-            "binaryDir": "${sourceDir}/build/desktop-tests",
-            "cacheVariables": {
-                "BUILD_TESTING": "ON"
-            }
-        },
-        {
-            "name": "core-tests",
-            "inherits": "desktop-tests",
-            "displayName": "Classic engine and headless regressions",
-            "binaryDir": "${sourceDir}/build/core-tests",
-            "cacheVariables": {
-                "GOMOKU_GUI": "OFF"
+                "GOMOKU_GUI": "ON"
             }
         }
     ],
@@ -41,32 +22,6 @@
             "configurePreset": "desktop",
             "configuration": "Release",
             "targets": ["gobang"]
-        },
-        {
-            "name": "desktop-tests",
-            "configurePreset": "desktop-tests",
-            "configuration": "Release"
-        },
-        {
-            "name": "core-tests",
-            "configurePreset": "core-tests",
-            "configuration": "Release"
-        }
-    ],
-    "testPresets": [
-        {
-            "name": "desktop-tests",
-            "configurePreset": "desktop-tests",
-            "configuration": "Release",
-            "output": { "outputOnFailure": true },
-            "execution": { "noTestsAction": "error" }
-        },
-        {
-            "name": "core-tests",
-            "configurePreset": "core-tests",
-            "configuration": "Release",
-            "output": { "outputOnFailure": true },
-            "execution": { "noTestsAction": "error" }
         }
     ]
 }

@@ -15,77 +15,6 @@ std::string localStamp(const char* format) {
 }
 }
 
-bool parseRecord(std::istream& in,GameRecord& record,std::string& error) {
-    record=GameRecord{};
-    std::string text;
-    int lineNo=0, lastSeq=0;
-    bool ended=false;
-    auto fail=[&](const std::string& why) { error="line "+std::to_string(lineNo)+": "+why; return false; };
-    while(std::getline(in,text)) {
-        ++lineNo;
-        if(!text.empty() && text.back()=='\r') text.pop_back();
-        std::istringstream s(text);
-        std::string kind;
-        s>>kind;
-        if(lineNo==1) {
-            if(kind!="gomoku-record" || !(s>>record.version) || record.version!=1) return fail("bad header");
-            continue;
-        }
-        if(kind.empty()) continue;
-        if(kind=="meta") { std::getline(s>>std::ws,record.meta); continue; }
-        if(ended) return fail("event after end");
-        RecordEvent e;
-        e.line=lineNo;
-        if(!(s>>e.seq)) return fail("missing seq");
-        if(e.seq!=lastSeq+1) return fail("seq not consecutive");
-        if(kind=="move") {
-            e.kind=RecordEvent::Kind::Move;
-            std::string color;
-            RecordMove& m=e.move;
-            if(!(s>>e.ply>>m.point.x>>m.point.y>>color>>m.source>>m.elapsedMs>>m.depth>>m.nodes>>m.score>>m.reason>>m.status))
-                return fail("bad move fields");
-            if(color=="B") m.color=Stone::Black;
-            else if(color=="W") m.color=Stone::White;
-            else return fail("bad color");
-        } else if(kind=="undo") {
-            e.kind=RecordEvent::Kind::Undo;
-            if(!(s>>e.undoCount) || e.undoCount<1) return fail("bad undo count");
-        } else if(kind=="end") {
-            e.kind=RecordEvent::Kind::End;
-            if(!(s>>e.endReason)) return fail("missing end reason");
-            ended=true;
-        } else return fail("unknown event "+kind);
-        std::string extra;
-        if(s>>extra) return fail("trailing field "+extra);
-        lastSeq=e.seq;
-        record.events.push_back(e);
-    }
-    if(lineNo==0) { error="empty file"; return false; }
-    return true;
-}
-
-bool loadRecord(const std::filesystem::path& path,GameRecord& record,std::string& error) {
-    std::ifstream in(path);
-    if(!in) { error="cannot open "+path.u8string(); return false; }
-    return parseRecord(in,record,error);
-}
-
-bool replayRecord(const GameRecord& record,int uptoSeq,Board& board,std::string& error) {
-    board.reset();
-    for(const RecordEvent& e:record.events) {
-        if(uptoSeq>=0 && e.seq>uptoSeq) break;
-        auto fail=[&](const std::string& why) { error="line "+std::to_string(e.line)+": "+why; return false; };
-        if(e.kind==RecordEvent::Kind::Move) {
-            if(e.ply!=static_cast<int>(board.getHistory().size())+1) return fail("ply mismatch");
-            if(e.move.color!=board.getCurrentPlayer()) return fail("wrong side to move");
-            if(!board.place(e.move.point,e.move.color)) return fail("illegal move");
-        } else if(e.kind==RecordEvent::Kind::Undo) {
-            for(int i=0;i<e.undoCount;++i) if(!board.undo()) return fail("undo past start");
-        }
-    }
-    return true;
-}
-
 void GameRecordWriter::begin(const std::filesystem::path& directory,const std::string& meta) {
     if(out_.is_open()) out_.close();
     directory_=directory; meta_=meta; path_.clear();
@@ -132,6 +61,11 @@ void GameRecordWriter::addMove(int ply,const RecordMove& m) {
 void GameRecordWriter::addUndo(int count) {
     if(count<1 || !ensureOpen()) return;
     writeLine("undo "+std::to_string(++seq_)+" "+std::to_string(count));
+}
+
+void GameRecordWriter::addBudgetChange(int ms) {
+    if(ms<=0 || !ensureOpen()) return;
+    writeLine("budget "+std::to_string(++seq_)+" "+std::to_string(ms));
 }
 
 void GameRecordWriter::finish(const char* reason) {

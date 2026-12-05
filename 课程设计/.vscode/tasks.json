@@ -6,20 +6,10 @@
             "label": "五子棋：配置",
             "type": "process",
             "command": "cmake",
-            "args": ["-S", ".", "-B", "build/vscode", "-G", "Ninja",
-                     "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                     "-DGOMOKU_GUI=ON", "-DBUILD_TESTING=OFF"],
-            "windows": {
-                "args": ["-S", ".", "-B", "build/vscode", "-G", "Ninja",
-                         "-DCMAKE_C_COMPILER=gcc", "-DCMAKE_CXX_COMPILER=g++",
-                         "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                         "-DGOMOKU_GUI=ON", "-DBUILD_TESTING=OFF"]
-            },
-            "linux": {
-                "args": ["-S", ".", "-B", "build/vscode", "-G", "Ninja",
-                         "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                         "-DGOMOKU_GUI=ON", "-DBUILD_TESTING=OFF", "-DGLFW_BUILD_WAYLAND=OFF"]
-            },
+            "args": ["-S", ".", "-B", "build/vscode-web", "-G", "Ninja",
+                     "-DCMAKE_CXX_COMPILER=g++",
+                     "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                     "-DGOMOKU_GUI=ON"],
             "problemMatcher": []
         },
         {
@@ -27,7 +17,7 @@
             "type": "process",
             "dependsOn": "五子棋：配置",
             "command": "cmake",
-            "args": ["--build", "build/vscode", "--target", "gobang", "--parallel"],
+            "args": ["--build", "build/vscode-web", "--target", "gobang", "--parallel"],
             "problemMatcher": "$gcc",
             "group": { "kind": "build", "isDefault": true }
         },
@@ -35,28 +25,9 @@
             "label": "五子棋：运行游戏",
             "type": "process",
             "dependsOn": "五子棋：构建游戏",
-            "command": "${workspaceFolder}/build/vscode/gobang",
-            "windows": { "command": "${workspaceFolder}/build/vscode/gobang.exe" },
-            "options": { "cwd": "${workspaceFolder}/build/vscode" },
+            "command": "${workspaceFolder}/build/vscode-web/gobang.exe",
+            "options": { "cwd": "${workspaceFolder}/build/vscode-web" },
             "problemMatcher": []
-        },
-        {
-            "label": "五子棋：配置 MSVC",
-            "type": "process",
-            "command": "cmake",
-            "args": ["-S", ".", "-B", "build/vscode-msvc", "-G", "Ninja",
-                     "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl",
-                     "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                     "-DGOMOKU_GUI=ON", "-DBUILD_TESTING=OFF"],
-            "problemMatcher": []
-        },
-        {
-            "label": "五子棋：构建 MSVC",
-            "type": "process",
-            "dependsOn": "五子棋：配置 MSVC",
-            "command": "cmake",
-            "args": ["--build", "build/vscode-msvc", "--target", "gobang", "--parallel"],
-            "problemMatcher": "$msCompile"
         }
     ]
 }
