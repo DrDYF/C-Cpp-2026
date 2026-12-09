@@ -107,12 +107,16 @@ bool validLevel(int level) {
     return level>=0 && static_cast<std::size_t>(level)<levels.size();
 }
 
-// 进度把“深度 + 根节点候选”压进一个 int，供 UI 同时显示两者。
-constexpr int packProgress(int depth,Point root) {
+// 一次读取同一轮的候选、深度和胜率；各项用 0 表示尚无回报。
+constexpr int packProgress(int depth,Point root,std::optional<int> estimate) {
     const int cell=root.isValid() ? 1+pointToId(root) : 0;
-    return (std::clamp(depth,0,255)<<8)|cell;
+    return ((estimate?*estimate+1:0)<<16)|(std::clamp(depth,0,255)<<8)|cell;
 }
-constexpr int progressDepth(int progress) { return progress>>8; }
+constexpr int progressDepth(int progress) { return (progress>>8)&255; }
+constexpr std::optional<int> progressEstimate(int progress) {
+    const int estimate=progress>>16;
+    return estimate ? std::optional<int>{estimate-1} : std::nullopt;
+}
 constexpr Point progressPoint(int progress) {
     const int cell=(progress&255)-1;
     return cell>=0 && cell<BoardConst::SIZE*BoardConst::SIZE ? idToPoint(cell) : Point{};
@@ -195,12 +199,16 @@ struct MoveInfo {
     long long elapsedMs;
     std::optional<long long> nodes;
     EngineModel model;
+    std::optional<int> winEstimate;
 };
 
-MoveInfo moveInfo(const SearchResult& result,EngineModel model) {
-    MoveInfo info{{},{},result.elapsedMs,{},model};
-    // Rapfi 的缺失统计不能当成零显示。
-    if(model==EngineModel::Rapfi) return info;
+MoveInfo moveInfo(const EngineResult& output,EngineModel model) {
+    const auto& result=output.search;
+    MoveInfo info{{},{},result.elapsedMs,{},model,output.winEstimate};
+    if(model==EngineModel::Rapfi) {
+        if(result.depth>0) info.depth=result.depth;
+        return info;
+    }
     info.nodes=result.nodes;
     using Reason=SearchReason;
     switch(result.reason) {
@@ -232,7 +240,7 @@ struct Job {
     std::atomic<bool> cancel{false},started{false};
     std::atomic<Clock::duration::rep> startTicks{0};
     std::atomic<int> progress{0};
-    std::future<SearchResult> result;
+    std::future<EngineResult> result;
 };
 
 struct Game {
@@ -332,13 +340,16 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     const auto winner=game.board.checkWin();
     if(winner!=Stone::Empty) aiWinEstimate=winner==game.human ? 0 : 100;
     else if(game.moves.size()==cells) aiWinEstimate=50;
-    // 只有最后一手是 AI 且带评分时，这个评分才对应当前棋盘；玩家刚落子时局面尚未评估。
-    else if(last && last->model==game.model && last->score && !game.moves.empty() && game.moves.back()) {
-        const int score=*last->score;
-        if(score>=SearchScore::MateThreshold) aiWinEstimate=100;
-        else if(score<=-SearchScore::MateThreshold) aiWinEstimate=0;
-
-        else aiWinEstimate=std::clamp(static_cast<int>(std::lround(100.0/(1.0+std::exp(-score/800.0)))),1,99);
+    else if(searching) aiWinEstimate=progressEstimate(progress);
+    // 玩家已落子但引擎还没回报时，不沿用上一手的数字。
+    else if(last && last->model==game.model && !game.moves.empty() && game.moves.back()) {
+        if(last->winEstimate) aiWinEstimate=last->winEstimate;
+        else if(last->score) {
+            const int score=*last->score;
+            if(score>=SearchScore::MateThreshold) aiWinEstimate=100;
+            else if(score<=-SearchScore::MateThreshold) aiWinEstimate=0;
+            else aiWinEstimate=std::clamp(static_cast<int>(std::lround(100.0/(1.0+std::exp(-score/800.0)))),1,99);
+        }
     }
     out<<",\"aiWinEstimate\":";
     nullable(out,aiWinEstimate);
@@ -415,18 +426,18 @@ struct GameSessions::Impl {
             auto* worker=game.worker.get();
             pending->result=std::async(std::launch::async,[job,worker,board=game.board] {
                 if(!worker->prepare(&job->cancel) || job->cancel.load()) {
-                    SearchResult result;
-                    result.status=SearchStatus::Cancelled;
-                    return result;
+                    EngineResult output;
+                    output.search.status=SearchStatus::Cancelled;
+                    return output;
                 }
                 const auto startAt=Clock::now();
                 job->startTicks.store(startAt.time_since_epoch().count());
                 job->started.store(true);
-                auto result=worker->think(board,budgetOf(job->level),&job->cancel,[job](Point p,int depth) {
-                    job->progress.store(packProgress(depth,p));
+                auto output=worker->think(board,budgetOf(job->level),&job->cancel,[job](Point p,int depth,std::optional<int> estimate) {
+                    job->progress.store(packProgress(depth,p,estimate));
                 });
-                result.elapsedMs=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-startAt).count();
-                return result;
+                output.search.elapsedMs=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-startAt).count();
+                return output;
             });
             game.job=std::move(pending);
         } catch(const std::exception& e) {
@@ -442,7 +453,8 @@ struct GameSessions::Impl {
         // 悔棋或重开后，旧任务即使算完也不能落子。
         const bool current=job->revision==game.revision && !job->cancel.load() && !game.archived && game.aiTurn();
         try {
-            const auto result=job->result.get();
+            const auto output=job->result.get();
+            const auto& result=output.search;
             if(!current) {
                 game.worker.reset();
             } else if(result.status!=SearchStatus::Move ||
@@ -451,7 +463,7 @@ struct GameSessions::Impl {
                 game.worker.reset();
             } else {
                 ++game.revision;
-                game.moves.push_back(moveInfo(result,job->model));
+                game.moves.push_back(moveInfo(output,job->model));
                 game.lastAiMove=game.revision;
 
             }

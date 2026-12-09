@@ -14,7 +14,7 @@
 206|mix9svqfreestyle_bsmix.bin.lz4||rapfi
 207|model210901.bin||rapfi
 208|AUTHORS||rapfi
-209|Copying.txt||rapfi
-210|networks-LICENSE.txt||rapfi
+209|Copying.txt||rapfi-notice
+210|networks-LICENSE.txt||rapfi-notice
 211|rapfi-source.tar.gz||rapfi
-212|README.rapfi.md||rapfi
+212|README.rapfi.md||rapfi-notice
