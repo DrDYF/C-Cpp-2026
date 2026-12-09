@@ -2,6 +2,7 @@
 #include "ai/WorkerProtocol.h"
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -62,6 +63,26 @@ void check(Clock::time_point deadline,const std::atomic<bool>* cancel,const char
 
 constexpr char initializationTimeout[]="AI initialization deadline exceeded";
 constexpr char searchTimeout[]="AI search deadline exceeded";
+
+template<class T>
+bool readNumber(std::string_view text,T& value) {
+    if(text.empty()) return false;
+    const auto* end=text.data()+text.size();
+    const auto result=std::from_chars(text.data(),end,value);
+    return result.ec==std::errc{} && result.ptr==end;
+}
+
+bool readPoint(std::string_view text,Point& point) {
+    const auto comma=text.find(',');
+    return comma!=std::string_view::npos &&
+           readNumber(text.substr(0,comma),point.x) && readNumber(text.substr(comma+1),point.y);
+}
+
+struct RapfiIteration {
+    Point best;
+    int depth=0;
+    std::optional<int> winEstimate;
+};
 
 } // namespace
 
@@ -214,7 +235,7 @@ void NativeEngine::ensureReady(Clock::time_point deadline,const std::atomic<bool
                 throw std::runtime_error(line);
         }
         candidate->sendText("INFO rule 0\nINFO thread_num 1\nINFO pondering 0\n"
-                            "INFO max_memory 134217728\nINFO timeout_match 0\n");
+                            "INFO max_memory 134217728\nINFO timeout_match 0\nINFO show_detail 2\n");
         process_=std::move(candidate);
         return;
     }
@@ -244,8 +265,8 @@ bool NativeEngine::prepare(const std::atomic<bool>* cancel) {
     }
 }
 
-SearchResult NativeEngine::thinkRapfi(const Board& board,long long budgetMs,Clock::time_point deadline,
-                                      const std::atomic<bool>* cancel) {
+EngineResult NativeEngine::thinkRapfi(const Board& board,long long budgetMs,Clock::time_point deadline,
+                                     const std::atomic<bool>* cancel,const Progress& progress) {
     std::string command="INFO timeout_turn "+std::to_string(budgetMs)+"\nINFO time_left 2147483647\n";
     const auto& history=board.getHistory();
     if(history.empty()) command+="BEGIN\n";
@@ -258,37 +279,62 @@ SearchResult NativeEngine::thinkRapfi(const Board& board,long long budgetMs,Cloc
         command+="DONE\n";
     }
     process_->sendText(command);
+    RapfiIteration pending,completed;
+    bool primary=false;
     for(;;) {
         const auto line=process_->readLine(deadline,cancel,searchTimeout);
         if(line.rfind("ERROR",0)==0 || line.rfind("UNKNOWN",0)==0)
             throw std::runtime_error(line);
-        const auto comma=line.find(',');
-        if(comma==std::string::npos) continue;
+        const std::string_view text=line;
+        if(text.substr(0,5)=="INFO ") {
+            const auto split=text.find(' ',5);
+            if(split==std::string_view::npos) continue;
+            const auto key=text.substr(5,split-5), value=text.substr(split+1);
+            // 只发布主变例的完整记录，避免把一层的深度和另一层的胜率拼在一起。
+            if(key=="PV") {
+                if(value=="DONE" && primary && pending.depth>=completed.depth &&
+                   pending.depth>0 && pending.best.isValid() && board.at(pending.best)==Stone::Empty) {
+                    completed=pending;
+                    if(progress) progress(Point{},completed.depth,completed.winEstimate);
+                }
+                primary=value=="0";
+                pending={};
+            } else if(primary && key=="DEPTH") {
+                int depth=0;
+                if(readNumber(value,depth) && depth>0 && depth<=255) pending.depth=depth;
+            } else if(primary && key=="WINRATE") {
+                double chance=0;
+                if(readNumber(value,chance) && std::isfinite(chance) && chance>=0 && chance<=1)
+                    pending.winEstimate=static_cast<int>(std::lround(chance*100));
+            } else if(primary && key=="BESTLINE") {
+                readPoint(value.substr(0,value.find(' ')),pending.best);
+            }
+            continue;
+        }
         Point p;
-        const auto* mid=line.data()+comma;
-        const auto* end=line.data()+line.size();
-        const auto x=std::from_chars(line.data(),mid,p.x);
-        const auto y=std::from_chars(mid+1,end,p.y);
-        if(x.ec!=std::errc{} || x.ptr!=mid || y.ec!=std::errc{} || y.ptr!=end) continue;
+        if(!readPoint(text,p)) continue;
         if(!p.isValid() || board.at(p)!=Stone::Empty)
             throw std::runtime_error("Rapfi returned an illegal move");
         check(deadline,cancel,searchTimeout);
-        SearchResult result;
-        result.move=p;
-        result.status=SearchStatus::Move;
+        EngineResult result;
+        result.search.move=p;
+        result.search.status=SearchStatus::Move;
+        result.search.depth=completed.depth;
+        if(p==completed.best) result.winEstimate=completed.winEstimate;
         return result;
     }
 }
 
-SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atomic<bool>* cancel,
-                                 const std::function<void(Point,int)>& progress) {
-    SearchResult result;
+EngineResult NativeEngine::think(const Board& board,int budgetMs,const std::atomic<bool>* cancel,
+                                 const Progress& progress) {
+    EngineResult output;
+    auto& result=output.search;
     if(budgetMs<=0) throw std::invalid_argument("AI think budget must be positive");
     const auto deadline=Clock::now()+std::chrono::milliseconds(budgetMs);
     const auto& history=board.getHistory();
     if(board.checkWin()!=Stone::Empty || history.size()==BoardConst::SIZE*BoardConst::SIZE) {
         result.status=SearchStatus::Terminal;
-        return result;
+        return output;
     }
     try {
         check(deadline,cancel,searchTimeout);
@@ -302,7 +348,7 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
         const auto remaining=std::chrono::ceil<std::chrono::milliseconds>(deadline-Clock::now()).count();
         const auto reserve=std::min<long long>(750,budgetMs/10);
         const auto requestBudget=std::max<long long>(1,remaining-reserve);
-        if(model_==EngineModel::Rapfi) return thinkRapfi(board,requestBudget,deadline,cancel);
+        if(model_==EngineModel::Rapfi) return thinkRapfi(board,requestBudget,deadline,cancel,progress);
 
         ai::worker::Request request{};
         request.magic=ai::worker::Magic;
@@ -324,7 +370,7 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
             std::fprintf(stderr,"neural-defense: %.*s\n",static_cast<int>(message.size()),message.data());
             process_.reset();
             result.status=SearchStatus::Error;
-            return result;
+            return output;
         };
 
         int lastDepth=0;
@@ -336,7 +382,7 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
                    (p.isValid() ? board.at(p)!=Stone::Empty : p!=Point{}))
                     return fail("Invalid AI root progress");
                 lastDepth=reply.depth;
-                if(progress) progress(p,reply.depth);
+                if(progress) progress(p,reply.depth,std::nullopt);
                 continue;
             }
             if(reply.type==ai::worker::ReplyType::Error)
@@ -363,20 +409,20 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
             result.reason=static_cast<SearchReason>(reply.reason);
             previous_=history;
             previous_.push_back(p);
-            return result;
+            return output;
         }
     } catch(const Interrupted&) {
         process_.reset();
         result.status=SearchStatus::Cancelled;
-        return result;
+        return output;
     } catch(const std::exception& error) {
         std::fprintf(stderr,"%s: %s\n",model_==EngineModel::Rapfi?"Rapfi":"Alert Einstein",error.what());
         process_.reset();
         result.status=SearchStatus::Error;
-        return result;
+        return output;
     } catch(...) {
         process_.reset();
         result.status=SearchStatus::Error;
-        return result;
+        return output;
     }
 }

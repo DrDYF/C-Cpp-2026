@@ -11,8 +11,6 @@
 
 算法上，默认模型 Alert Einstein 以 **迭代加深 + PVS / Alpha-Beta 剪枝** 为主搜索，结合 **候选点生成**、**置换表**、**VCF 连续冲四** 和 **威胁搜索**；经典棋型估值用于候选排序和战术判断，估值网络用于叶子节点估值。
 
-打开思考强度面板，点击档位下方的模型名，可在 Alert Einstein 与 Rapfi 间切换。选择只影响当前对局，从下一次搜索生效。Rapfi 使用单独的原版进程和 Gomocup 文本协议，不显示未接入的候选高亮、深度或估分。原版程序与来源说明在 [`third_party/rapfi/native/`](third_party/rapfi/native/README.rapfi.md)，仍可只运行一个 `gobang.exe`。
-
 ---
 
 ## 1. 实验环境
