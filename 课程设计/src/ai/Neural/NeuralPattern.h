@@ -3,8 +3,6 @@
 #include "NeuralPlatform.h"
 #include "NeuralTypes.h"
 
-
-
 struct Pattern2x
 {
     Pattern patBlack : 4;

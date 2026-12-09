@@ -1,6 +1,7 @@
 #include "NativeEngine.h"
 #include "ai/WorkerProtocol.h"
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -66,6 +67,7 @@ constexpr char searchTimeout[]="AI search deadline exceeded";
 
 struct NativeEngine::Process {
     Handle process,input,output,job;
+    std::string pendingText;
 
     bool running() const { return process.value && WaitForSingleObject(process.value,0)==WAIT_TIMEOUT; }
 
@@ -78,8 +80,8 @@ struct NativeEngine::Process {
         }
     }
 
-    void start(const std::filesystem::path& directory) {
-        const auto exe=directory/"gobang_search_worker.exe";
+    void start(const std::filesystem::path& directory,const wchar_t* program) {
+        const auto exe=directory/program;
         Handle childInput,childOutput;
         SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};
         require(CreatePipe(&childInput.value,&input.value,&security,65536),"AI input pipe failed");
@@ -137,6 +139,24 @@ struct NativeEngine::Process {
         writeAll(&request,sizeof(request));
     }
 
+    void sendText(std::string_view text) { writeAll(text.data(),text.size()); }
+
+    std::string readLine(Clock::time_point deadline,const std::atomic<bool>* cancel,const char* timeout) {
+        for(;;) {
+            check(deadline,cancel,timeout);
+            const auto end=pendingText.find('\n');
+            if(end!=std::string::npos) {
+                auto line=pendingText.substr(0,end);
+                pendingText.erase(0,end+1);
+                if(!line.empty() && line.back()=='\r') line.pop_back();
+                return line;
+            }
+            if(pendingText.size()>=8192) throw std::runtime_error("Rapfi response line too long");
+            char chunk[1024];
+            pendingText.append(chunk,readSome(chunk,sizeof(chunk),deadline,cancel,timeout));
+        }
+    }
+
     ai::worker::Reply readReply(Clock::time_point deadline,const std::atomic<bool>* cancel,const char* timeout) {
         ai::worker::Reply reply{};
         readExact(&reply,sizeof(reply),deadline,cancel,timeout);
@@ -145,10 +165,9 @@ struct NativeEngine::Process {
     }
 
 private:
-    void readExact(void* data,std::size_t bytes,Clock::time_point deadline,
+    DWORD readSome(char* cursor,std::size_t bytes,Clock::time_point deadline,
                    const std::atomic<bool>* cancel,const char* timeout) {
-        auto* cursor=static_cast<char*>(data);
-        while(bytes) {
+        for(;;) {
             check(deadline,cancel,timeout);
             DWORD available=0;
             require(PeekNamedPipe(output.value,nullptr,0,nullptr,&available,nullptr),"AI process closed");
@@ -160,14 +179,23 @@ private:
             const auto chunk=static_cast<DWORD>(std::min<std::size_t>(bytes,available));
             require(ReadFile(output.value,cursor,chunk,&count,nullptr),"AI response failed");
             if(!count) throw std::runtime_error("AI process closed");
+            return count;
+        }
+    }
+
+    void readExact(void* data,std::size_t bytes,Clock::time_point deadline,
+                   const std::atomic<bool>* cancel,const char* timeout) {
+        auto* cursor=static_cast<char*>(data);
+        while(bytes) {
+            const auto count=readSome(cursor,bytes,deadline,cancel,timeout);
             cursor+=count;
             bytes-=count;
         }
     }
 };
 
-NativeEngine::NativeEngine(std::filesystem::path workerDirectory)
-    : workerDirectory_(std::filesystem::absolute(workerDirectory)) {}
+NativeEngine::NativeEngine(std::filesystem::path workerDirectory,EngineModel model)
+    : workerDirectory_(std::filesystem::absolute(workerDirectory)),model_(model) {}
 NativeEngine::~NativeEngine()=default;
 
 void NativeEngine::ensureReady(Clock::time_point deadline,const std::atomic<bool>* cancel) {
@@ -176,7 +204,21 @@ void NativeEngine::ensureReady(Clock::time_point deadline,const std::atomic<bool
     process_.reset();
     previous_.clear();
     auto candidate=std::make_unique<Process>();
-    candidate->start(workerDirectory_);
+    if(model_==EngineModel::Rapfi) {
+        candidate->start(workerDirectory_,L"pbrain-rapfi-windows-sse.exe");
+        candidate->sendText("START 15\n");
+        for(;;) {
+            const auto line=candidate->readLine(deadline,cancel,initializationTimeout);
+            if(line=="OK") break;
+            if(line.rfind("ERROR",0)==0 || line.rfind("UNKNOWN",0)==0)
+                throw std::runtime_error(line);
+        }
+        candidate->sendText("INFO rule 0\nINFO thread_num 1\nINFO pondering 0\n"
+                            "INFO max_memory 134217728\nINFO timeout_match 0\n");
+        process_=std::move(candidate);
+        return;
+    }
+    candidate->start(workerDirectory_,L"gobang_search_worker.exe");
     ai::worker::Request request{};
     request.magic=ai::worker::Magic;
     request.version=ai::worker::Version;
@@ -202,6 +244,42 @@ bool NativeEngine::prepare(const std::atomic<bool>* cancel) {
     }
 }
 
+SearchResult NativeEngine::thinkRapfi(const Board& board,long long budgetMs,Clock::time_point deadline,
+                                      const std::atomic<bool>* cancel) {
+    std::string command="INFO timeout_turn "+std::to_string(budgetMs)+"\nINFO time_left 2147483647\n";
+    const auto& history=board.getHistory();
+    if(history.empty()) command+="BEGIN\n";
+    else {
+        command+="BOARD\n";
+        // BOARD 要按实战顺序回放，且 1 是引擎方，不固定等于黑方。
+        const auto side=board.getCurrentPlayer();
+        for(Point p:history)
+            command+=std::to_string(p.x)+","+std::to_string(p.y)+(board.at(p)==side?",1\n":",2\n");
+        command+="DONE\n";
+    }
+    process_->sendText(command);
+    for(;;) {
+        const auto line=process_->readLine(deadline,cancel,searchTimeout);
+        if(line.rfind("ERROR",0)==0 || line.rfind("UNKNOWN",0)==0)
+            throw std::runtime_error(line);
+        const auto comma=line.find(',');
+        if(comma==std::string::npos) continue;
+        Point p;
+        const auto* mid=line.data()+comma;
+        const auto* end=line.data()+line.size();
+        const auto x=std::from_chars(line.data(),mid,p.x);
+        const auto y=std::from_chars(mid+1,end,p.y);
+        if(x.ec!=std::errc{} || x.ptr!=mid || y.ec!=std::errc{} || y.ptr!=end) continue;
+        if(!p.isValid() || board.at(p)!=Stone::Empty)
+            throw std::runtime_error("Rapfi returned an illegal move");
+        check(deadline,cancel,searchTimeout);
+        SearchResult result;
+        result.move=p;
+        result.status=SearchStatus::Move;
+        return result;
+    }
+}
+
 SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atomic<bool>* cancel,
                                  const std::function<void(Point,int)>& progress) {
     SearchResult result;
@@ -224,6 +302,7 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
         const auto remaining=std::chrono::ceil<std::chrono::milliseconds>(deadline-Clock::now()).count();
         const auto reserve=std::min<long long>(750,budgetMs/10);
         const auto requestBudget=std::max<long long>(1,remaining-reserve);
+        if(model_==EngineModel::Rapfi) return thinkRapfi(board,requestBudget,deadline,cancel);
 
         ai::worker::Request request{};
         request.magic=ai::worker::Magic;
@@ -291,7 +370,7 @@ SearchResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
         result.status=SearchStatus::Cancelled;
         return result;
     } catch(const std::exception& error) {
-        std::fprintf(stderr,"neural-defense: %s\n",error.what());
+        std::fprintf(stderr,"%s: %s\n",model_==EngineModel::Rapfi?"Rapfi":"Alert Einstein",error.what());
         process_.reset();
         result.status=SearchStatus::Error;
         return result;

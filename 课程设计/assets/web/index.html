@@ -22,6 +22,7 @@
     <symbol id="i-rename" viewBox="0 0 24 24"><path d="m14 5 5 5M4 20l4-.85L20 7a2.8 2.8 0 0 0-4-4L4.85 15 4 20Z"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10m5.7-7.7a8 8 0 1 1-11.4 0"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-depth" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm9 9-9 5-9-5m18 4-9 5-9-5"/></symbol>
@@ -85,7 +86,7 @@
             <div class="turn-bar">
               <div class="side-player" id="human-indicator"><span class="piece-sample black"></span>玩家</div>
               <div id="turn-status" class="turn-status" role="status">正在连接</div>
-              <div class="side-player ai-player" id="ai-indicator"><span class="piece-sample white"></span><span>Alert Einstein</span></div>
+              <div class="side-player ai-player" id="ai-indicator"><span class="piece-sample white"></span><span id="ai-name">Alert Einstein</span></div>
             </div>
             <div id="board" class="board" aria-label="十五乘十五棋盘">
               <div id="coordinates" class="coordinates" aria-hidden="true"></div>
@@ -115,7 +116,7 @@
           </figure>
           <div class="difficulty-anchor">
             <button id="difficulty" class="button difficulty" type="button" popovertarget="difficulty-panel" aria-haspopup="dialog" aria-expanded="false" aria-describedby="difficulty-hint" disabled>
-              <span>Alert Einstein <strong id="level-name">GomoCup</strong></span>
+              <span><span id="badge-model-name">Alert Einstein</span> <strong id="level-name">GomoCup</strong></span>
             </button>
             <span id="difficulty-hint" class="difficulty-hint" role="tooltip">选择思考强度</span>
           </div>
@@ -158,10 +159,24 @@
     </form>
   </dialog>
 
-  <div id="difficulty-panel" class="difficulty-panel" popover="auto" role="dialog" aria-label="Alert Einstein 思考档位" data-ultra="true">
-    <div class="difficulty-heading">
-      <h2 id="difficulty-title">GomoCup</h2>
-      <p>Alert Einstein</p>
+  <div id="difficulty-panel" class="difficulty-panel" popover="auto" role="dialog" aria-label="思考强度" data-ultra="true">
+    <button id="model-trigger" class="difficulty-heading" type="button" popovertarget="model-panel" aria-haspopup="dialog">
+      <span id="difficulty-title" class="difficulty-title">GomoCup</span>
+      <span class="model-current"><span id="panel-model-name">Alert Einstein</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></span>
+    </button>
+    <div id="model-panel" class="model-panel" popover="auto" role="dialog" aria-label="选择模型">
+      <div class="model-group" role="group" aria-labelledby="maker-alert">
+        <span id="maker-alert" class="model-maker">Dr_DYF</span>
+        <button type="button" class="model-option" data-model="alert-einstein" aria-pressed="true">
+          <span class="model-name">Alert Einstein</span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>
+        </button>
+      </div>
+      <div class="model-group" role="group" aria-labelledby="maker-rapfi">
+        <span id="maker-rapfi" class="model-maker">dotb1ue</span>
+        <button type="button" class="model-option" data-model="rapfi" aria-pressed="false">
+          <span class="model-name">Rapfi</span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>
+        </button>
+      </div>
     </div>
     <div id="level-control" class="level-control">
       <div class="level-track" aria-hidden="true">

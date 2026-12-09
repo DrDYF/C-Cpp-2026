@@ -16,6 +16,11 @@ const labels = {
 const gameDialog = $("game-dialog");
 const difficulty = $("difficulty");
 const difficultyPanel = $("difficulty-panel");
+const modelTrigger = $("model-trigger");
+const modelPanel = $("model-panel");
+const modelChoices = [...modelPanel.querySelectorAll("[data-model]")];
+const modelNames = new Map(modelChoices.map(button => [button.dataset.model, button.querySelector(".model-name").textContent]));
+const defaultModel = "alert-einstein";
 const levelSlider = $("level-slider");
 levelSlider.max = String(levels.length - 1);
 levelSlider.value = String(levels.length - 1);
@@ -133,6 +138,7 @@ function showNotice(text, hold = false) {
 function select(id) {
   setRail(false);
   if (id === selected && current?.id === id) return;
+  if (difficultyPanel.matches(":popover-open")) difficultyPanel.hidePopover();
   remember(id);
   current = null;
   render();
@@ -225,6 +231,19 @@ function renderLevelBadge(level) {
   difficulty.dataset.ultra = String(level === levels.length - 1);
 }
 
+function renderModel(game, enabled) {
+  const model = game?.model ?? defaultModel;
+  const name = modelNames.get(model) ?? modelNames.get(defaultModel);
+  $("badge-model-name").textContent = name;
+  $("panel-model-name").textContent = name;
+  $("ai-name").textContent = modelNames.get(game?.searchModel) ?? name;
+  modelTrigger.disabled = !enabled;
+  for (const button of modelChoices) {
+    button.disabled = !enabled;
+    button.setAttribute("aria-pressed", String(button.dataset.model === model));
+  }
+}
+
 function render() {
   const game = current;
   syncLevels(state?.levels);
@@ -254,6 +273,7 @@ function render() {
   drawBoard(game, blocked);
   const enabled = !blocked && !!game && phase !== "archived";
   difficulty.disabled = !enabled && !savingLevel;
+  renderModel(game, enabled);
   $("undo").disabled = !enabled || !game?.canUndo;
   $("new-game").disabled = blocked;
   $("quit").disabled = blocked;
@@ -536,8 +556,15 @@ function placeDifficulty() {
   const above = anchor.top - height - gap;
   const below = anchor.bottom + gap;
   const top = above >= gutter ? above : below;
-  difficultyPanel.style.left = `${Math.max(gutter, Math.min(anchor.right - width, innerWidth - width - gutter))}px`;
-  difficultyPanel.style.top = `${Math.max(gutter, Math.min(top, innerHeight - height - gutter))}px`;
+  const left = Math.max(gutter, Math.min(anchor.right - width, innerWidth - width - gutter));
+  const clampedTop = Math.max(gutter, Math.min(top, innerHeight - height - gutter));
+  difficultyPanel.style.left = `${left}px`;
+  difficultyPanel.style.top = `${clampedTop}px`;
+  if (modelPanel.matches(":popover-open")) {
+    const menuHeight = modelPanel.offsetHeight;
+    modelPanel.style.left = `${left}px`;
+    modelPanel.style.top = `${Math.max(gutter, Math.min(clampedTop + height - menuHeight, innerHeight - menuHeight - gutter))}px`;
+  }
 }
 
 async function saveLevel() {
@@ -614,6 +641,29 @@ difficultyPanel.addEventListener("toggle", () => {
   }
   placeDifficulty();
   levelSlider.focus({ preventScroll: true });
+});
+modelPanel.addEventListener("toggle", () => {
+  const open = modelPanel.matches(":popover-open");
+  modelTrigger.setAttribute("aria-expanded", String(open));
+  if (open) {
+    placeDifficulty();
+    modelPanel.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  }
+});
+modelPanel.addEventListener("click", async event => {
+  const button = event.target.closest("[data-model]");
+  if (!button || !current || current.id !== levelGameId || writing) return;
+  const id = current.id, model = button.dataset.model;
+  modelPanel.hidePopover();
+  if (current.model !== model) {
+    await act("model", { id, model }, () => {
+      if (current?.id === id) current.model = model;
+    }, $("level-error"));
+  }
+  if (current?.id === id && difficultyPanel.matches(":popover-open")) {
+    placeDifficulty();
+    modelTrigger.focus({ preventScroll: true });
+  }
 });
 levelSlider.addEventListener("input", () => previewLevel(levelSlider.valueAsNumber));
 levelSlider.addEventListener("change", commitLevel);

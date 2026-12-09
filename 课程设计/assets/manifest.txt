@@ -9,3 +9,12 @@
 201|gobang_search_worker.exe||engine
 202|gomoku_neural_backend.dll||engine
 203|value-network.bin||weight
+204|pbrain-rapfi-windows-sse.exe||rapfi
+205|config.toml||rapfi
+206|mix9svqfreestyle_bsmix.bin.lz4||rapfi
+207|model210901.bin||rapfi
+208|AUTHORS||rapfi
+209|Copying.txt||rapfi
+210|networks-LICENSE.txt||rapfi
+211|rapfi-source.tar.gz||rapfi
+212|README.rapfi.md||rapfi

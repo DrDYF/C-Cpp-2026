@@ -38,10 +38,9 @@ constexpr Asset webAssets[]{
     {107,"sky-streaks.js","text/javascript; charset=utf-8"},
     {108,"Font.ttf","font/ttf"}
 };
-constexpr const wchar_t* engineFiles[]{
-    L"gobang_search_worker.exe",
-    L"gomoku_neural_backend.dll",
-    L"value-network.bin"
+struct EngineAsset { int id; const wchar_t* name; };
+constexpr EngineAsset engineFiles[]{
+#include "EngineAssets.inc"
 };
 constexpr std::string_view jsonType="application/json; charset=utf-8";
 
@@ -70,7 +69,7 @@ void cleanupDirectory(const fs::path& directory) noexcept {
     // 子进程刚退出时文件可能还被系统短暂占用，失败后重试几次。
     for(int attempt=0;attempt<5;++attempt) {
         std::error_code error;
-        for(const auto* file:engineFiles) fs::remove(directory/file,error);
+        for(const auto& file:engineFiles) fs::remove(directory/file.name,error);
         fs::remove(directory,error);
         std::error_code check;
         if(!fs::exists(directory,check)) return;
@@ -89,9 +88,9 @@ public:
         const auto temporary=base/(L".tmp-"+id);
         if(!fs::create_directory(temporary)) throw std::runtime_error{""};
         try {
-            for(int i=0;i<3;++i) {
-                const auto data=resource(201+i);
-                const auto path=temporary/engineFiles[i];
+            for(const auto& file:engineFiles) {
+                const auto data=resource(file.id);
+                const auto path=temporary/file.name;
                 const auto handle=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
                                               FILE_ATTRIBUTE_NORMAL,nullptr);
                 if(handle==INVALID_HANDLE_VALUE) throw std::runtime_error{""};
@@ -118,15 +117,15 @@ public:
     const fs::path& directory() const { return dir_; }
 private:
     static std::wstring cacheKey() {
-        std::wstring key=L"v1";
-        for(int i=0;i<3;++i) key+=L"-"+std::to_wstring(resource(201+i).size());
+        std::wstring key=L"v2";
+        for(const auto& file:engineFiles) key+=L"-"+std::to_wstring(resource(file.id).size());
         return key;
     }
     static bool validCache(const fs::path& directory) {
-        for(int i=0;i<3;++i) {
+        for(const auto& file:engineFiles) {
             std::error_code error;
-            const auto path=directory/engineFiles[i];
-            if(!fs::is_regular_file(path,error) || fs::file_size(path,error)!=resource(201+i).size())
+            const auto path=directory/file.name;
+            if(!fs::is_regular_file(path,error) || fs::file_size(path,error)!=resource(file.id).size())
                 return false;
         }
         return true;

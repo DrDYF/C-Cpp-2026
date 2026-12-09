@@ -47,6 +47,10 @@ constexpr int budgetOf(int level) {
 constexpr int cells=BoardConst::SIZE*BoardConst::SIZE;
 constexpr std::size_t maxSearches=2, maxWorkers=4, maxActiveGames=12, maxGames=128;
 
+constexpr const char* modelId(EngineModel model) {
+    return model==EngineModel::Rapfi ? "rapfi" : "alert-einstein";
+}
+
 int hexDigit(char c) {
     if(c>='0' && c<='9') return c-'0';
     if(c>='a' && c<='f') return c-'a'+10;
@@ -188,11 +192,16 @@ struct CpuSampler {
 
 struct MoveInfo {
     std::optional<int> score,depth;
-    long long elapsedMs,nodes;
+    long long elapsedMs;
+    std::optional<long long> nodes;
+    EngineModel model;
 };
 
-MoveInfo moveInfo(const SearchResult& result) {
-    MoveInfo info{{},{},result.elapsedMs,result.nodes};
+MoveInfo moveInfo(const SearchResult& result,EngineModel model) {
+    MoveInfo info{{},{},result.elapsedMs,{},model};
+    // Rapfi 的缺失统计不能当成零显示。
+    if(model==EngineModel::Rapfi) return info;
+    info.nodes=result.nodes;
     using Reason=SearchReason;
     switch(result.reason) {
         case Reason::Normal:
@@ -216,9 +225,10 @@ MoveInfo moveInfo(const SearchResult& result) {
 }
 
 struct Job {
-    Job(std::uint64_t revision,int level): revision(revision),level(level) {}
+    Job(std::uint64_t revision,int level,EngineModel model): revision(revision),level(level),model(model) {}
     const std::uint64_t revision;
     const int level;
+    const EngineModel model;
     std::atomic<bool> cancel{false},started{false};
     std::atomic<Clock::duration::rep> startTicks{0};
     std::atomic<int> progress{0};
@@ -239,6 +249,7 @@ struct Game {
     bool canUndo() const { return !archived && board.getHistory().size()>(human==Stone::White ? 1u : 0u); }
 
     int id,level;
+    EngineModel model=EngineModel::AlertEinstein;
     std::string name,error;
     Stone human;
     std::uint64_t revision=0,queueTicket=0,lastUse=0,lastAiMove=0;
@@ -265,7 +276,7 @@ void summary(std::ostream& out,const Game& game,std::string_view currentPhase) {
     quote(out,game.name);
     out<<",\"human\":\""<<color(game.human)<<"\",\"phase\":\""<<currentPhase
        <<"\",\"level\":"<<game.level<<",\"ply\":"<<game.moves.size()
-       <<",\"lastAiMove\":"<<game.lastAiMove;
+       <<",\"lastAiMove\":"<<game.lastAiMove<<",\"model\":\""<<modelId(game.model)<<'"';
 }
 
 void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
@@ -312,6 +323,9 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     out<<",\"budgetMs\":"<<budgetOf(game.level)<<",\"searchBudgetMs\":";
     if(current) out<<budgetOf(game.job->level);
     else out<<"null";
+    out<<",\"searchModel\":";
+    if(current) quote(out,modelId(game.job->model));
+    else out<<"null";
     out<<",\"nodes\":";
     nullable(out,nodes);
     std::optional<int> aiWinEstimate;
@@ -319,7 +333,7 @@ void detail(std::ostream& out,const Game& game,std::string_view currentPhase) {
     if(winner!=Stone::Empty) aiWinEstimate=winner==game.human ? 0 : 100;
     else if(game.moves.size()==cells) aiWinEstimate=50;
     // 只有最后一手是 AI 且带评分时，这个评分才对应当前棋盘；玩家刚落子时局面尚未评估。
-    else if(last && last->score && !game.moves.empty() && game.moves.back()) {
+    else if(last && last->model==game.model && last->score && !game.moves.empty() && game.moves.back()) {
         const int score=*last->score;
         if(score>=SearchScore::MateThreshold) aiWinEstimate=100;
         else if(score<=-SearchScore::MateThreshold) aiWinEstimate=0;
@@ -391,11 +405,12 @@ struct GameSessions::Impl {
         game.lastUse=game.queueTicket;
         game.queueTicket=0;
         try {
+            if(game.worker && game.worker->model()!=game.model) game.worker.reset();
             if(!game.worker) {
                 trimWorkers();
-                game.worker=std::make_unique<NativeEngine>(workerDir);
+                game.worker=std::make_unique<NativeEngine>(workerDir,game.model);
             }
-            auto pending=std::make_unique<Job>(game.revision,game.level);
+            auto pending=std::make_unique<Job>(game.revision,game.level,game.model);
             auto* job=pending.get();
             auto* worker=game.worker.get();
             pending->result=std::async(std::launch::async,[job,worker,board=game.board] {
@@ -436,7 +451,7 @@ struct GameSessions::Impl {
                 game.worker.reset();
             } else {
                 ++game.revision;
-                game.moves.push_back(moveInfo(result));
+                game.moves.push_back(moveInfo(result,job->model));
                 game.lastAiMove=game.revision;
 
             }
@@ -579,6 +594,16 @@ struct GameSessions::Impl {
             game.level=level;
             // 搜索中改档位：丢弃旧预算的任务，按新预算重新排。
             if(game.currentJob()) invalidate(game);
+        } else if(op=="model") {
+            const auto model=field(*params,"model");
+            if(model!=modelId(EngineModel::Rapfi) && model!=modelId(EngineModel::AlertEinstein))
+                return bad(400,u8"模型无效。");
+            const auto selectedModel=model==modelId(EngineModel::Rapfi) ? EngineModel::Rapfi : EngineModel::AlertEinstein;
+            if(game.model!=selectedModel) {
+                // 已经开跑的任务继续使用启动时的模型。
+                game.model=selectedModel;
+                game.error.clear();
+            }
         } else if(op=="undo") {
             if(!game.canUndo()) return bad(409,u8"没有可撤回的落子。");
             invalidate(game);

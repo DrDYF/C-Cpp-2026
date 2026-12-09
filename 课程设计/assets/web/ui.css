@@ -318,7 +318,7 @@ button, input, h1, h2 { letter-spacing: 0; }
 }
 .difficulty:is([aria-expanded="true"], :hover:not(:disabled), :focus-visible) { background: #eff6ff24; color: #fff; }
 .difficulty strong { color: #ccdaeb; font-weight: 650; }
-:is(.difficulty[data-ultra="true"] strong, .difficulty-panel[data-ultra="true"] h2) {
+:is(.difficulty[data-ultra="true"] strong, .difficulty-panel[data-ultra="true"] .difficulty-title) {
   background: linear-gradient(105deg, #c294ff, #a069ff 49%, #b87dff);
   background-clip: text; color: transparent;
 }
@@ -418,12 +418,34 @@ button, input, h1, h2 { letter-spacing: 0; }
   box-shadow: 0 15px 42px #03050988;
   text-align: center;
 }
-.difficulty-heading { display: grid; justify-items: center; gap: 3px; }
-.difficulty-heading h2 {
+.difficulty-heading {
+  display: grid; justify-items: center; gap: 3px; margin: 0 auto 2px; padding: 4px 12px 5px;
+  border: 0; border-radius: 8px; background: transparent; cursor: pointer; font: inherit;
+  transition: background-color .16s ease;
+}
+.difficulty-heading:is(:hover, :focus-visible, [aria-expanded="true"]) { background: #ffffff19; }
+.difficulty-title {
   color: #62b7ff; font-size: 16px; line-height: 1.25; font-weight: 650;
   transition: color .18s ease;
 }
-.difficulty-heading p { margin: 0; font-size: 12px; color: #c2c8cf; }
+.model-current { display: flex; align-items: center; gap: 3px; font-size: 12px; color: #c2c8cf; }
+.model-current .icon { width: 12px; height: 12px; transform: rotate(-90deg); }
+.model-panel {
+  position: fixed; inset: 0 auto auto 0; margin: 0; width: min(248px, calc(100% - 24px));
+  padding: 7px; border: 1px solid #d9e2ed36; border-radius: 17px;
+  background: #272930; color: var(--text); box-shadow: 0 15px 42px #03050988;
+  text-align: left;
+}
+.model-group + .model-group { margin-top: 5px; }
+.model-maker { display: block; color: #b6bdc8; font-size: 11px; padding: 5px 8px 2px; }
+.model-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  min-height: 32px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.model-option:is(:hover, :focus-visible) { background: #ffffff15; }
+.model-option .icon { width: 15px; height: 15px; visibility: hidden; }
+.model-option[aria-pressed="true"] .icon { visibility: visible; }
 .level-control {
   --thumb: 25px; --level-progress: 1;
   --level-x: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--level-progress));
