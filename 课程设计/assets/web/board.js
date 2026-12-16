@@ -8,16 +8,23 @@ function svgNode(tag, attributes = {}) {
   return element;
 }
 
-export function initBoard(play) {
+export function initBoard(play, playSound) {
   const board = document.querySelector("#board");
   const points = document.querySelector("#board-points");
   const grid = document.querySelector("#board-grid");
   const coordinates = document.querySelector("#coordinates");
+  const effects = svgNode("svg", { viewBox: "0 0 140 140", class: "board-effects", "aria-hidden": "true" });
+  const winLines = svgNode("g", { class: "win-lines" });
+  const flashes = svgNode("g");
+  effects.append(winLines, flashes);
+  points.after(effects);
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const cells = [];
   let tab = 7 * SIZE + 7;
   let last = -1;
   let candidate = -1;
   let renderedPosition = "";
+  let previous = null;
   const fragments = document.createDocumentFragment();
   const pointAt = (x, y) => x + y * SIZE;
   const label = (x, y) => `${axis[x]}${y + 1}`;
@@ -68,13 +75,32 @@ export function initBoard(play) {
   }
   points.append(fragments);
 
-  return (game, blocked = false) => {
+  function flash({ x, y, color }, delay) {
+    const effect = svgNode("g", { transform: `translate(${x * 10} ${y * 10})` });
+    const burst = svgNode("g", { class: "stone-flash", "data-color": color });
+    burst.style.animationDelay = `${delay}ms`;
+    burst.append(svgNode("circle", { r: 4.8, class: "stone-ring" }),
+      svgNode("path", { d: "M-8 -1h2m-1-1v2M5-5h3m-1.5-1.5v3M5 5h2m-1-1v2M-4 7h1.5m-.75-.75v1.5" }));
+    effect.append(burst);
+    flashes.append(effect);
+    setTimeout(() => effect.remove(), delay + 650);
+  }
+
+  return (game, blocked, connected) => {
     const allowed = !blocked && game?.phase === "player";
     board.dataset.enabled = String(allowed);
     board.dataset.human = game?.human ?? "black";
     const revision = game ? `${game.id}:${game.revision}` : "";
     if (revision !== renderedPosition) {
       renderedPosition = revision;
+      const moves = game?.moves ?? [];
+      const added = moves.length - (previous?.moves.length ?? 0);
+      // 只播当前对局新增的棋子，切局、重开、悔棋和恢复连接时不重播历史。
+      const fresh = connected && !document.hidden && game && game.id === previous?.id &&
+        added > 0 && added <= 2 && game.revision - previous.revision === added &&
+        previous.moves.every((move, i) => move.x === moves[i].x && move.y === moves[i].y && move.color === moves[i].color);
+      winLines.replaceChildren();
+      if (!fresh) flashes.replaceChildren();
       if (last >= 0) cells[last].classList.remove("last-move");
       last = -1;
       for (const cell of cells) {
@@ -83,7 +109,7 @@ export function initBoard(play) {
         cell.classList.remove("winning");
         cell.setAttribute("aria-label", cell.dataset.point);
       }
-      for (const move of game?.moves ?? []) {
+      for (const move of moves) {
         last = pointAt(move.x, move.y);
         const cell = cells[last];
         cell.dataset.stone = move.color;
@@ -91,9 +117,11 @@ export function initBoard(play) {
       }
       if (last >= 0) cells[last].classList.add("last-move");
       if (last >= 0 && ["won", "lost"].includes(game.phase)) {
-        const { x, y, color } = game.moves.at(-1);
+        winLines.dataset.result = game.phase;
+        const { x, y, color } = moves.at(-1);
         for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
           const line = [last];
+          const ends = [];
           for (const sign of [-1, 1]) {
             let xx = x + sign * dx, yy = y + sign * dy;
             while (inside(xx, yy) && cells[pointAt(xx, yy)].dataset.stone === color) {
@@ -101,11 +129,23 @@ export function initBoard(play) {
               xx += sign * dx;
               yy += sign * dy;
             }
+            ends.push([(xx - sign * dx) * 10, (yy - sign * dy) * 10]);
           }
-          if (line.length >= 5) for (const index of line) cells[index].classList.add("winning");
+          if (line.length >= 5) {
+            for (const index of line) cells[index].classList.add("winning");
+            const [[x1, y1], [x2, y2]] = ends;
+            winLines.append(svgNode("line", { x1, y1, x2, y2, pathLength: 100,
+              class: fresh ? "win-trace reveal" : "win-trace" }));
+          }
         }
       }
+      if (fresh) {
+        const latest = moves.slice(-added);
+        if (!reducedMotion.matches) latest.forEach((move, i) => flash(move, i * 90));
+        playSound(latest, game.phase);
+      }
     }
+    previous = connected ? game : null;
     let nextCandidate = -1;
     if (game?.phase === "thinking" && game.candidate) {
       const [x, y] = game.candidate;

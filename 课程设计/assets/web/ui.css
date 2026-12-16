@@ -173,6 +173,7 @@ button, input, h1, h2 { letter-spacing: 0; }
 .work-actions { display: flex; align-items: center; gap: 6px; }
 .work-actions .icon-button { background: transparent; border: 0; }
 .work-actions .icon-button:hover:not(:disabled) { background: #f0f5ff16; }
+#sound-toggle[aria-pressed="true"] { color: var(--muted); }
 
 .play-area {
   width: min(100% - 40px, 890px); height: min(100%, 880px); min-width: 0;
@@ -217,6 +218,28 @@ button, input, h1, h2 { letter-spacing: 0; }
 }
 .grid-plane { position: absolute; inset: 7.5%; }
 .grid-plane svg { display: block; overflow: visible; width: 100%; height: 100%; }
+.board-effects { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.stone-flash {
+  color: #78e1f7; opacity: 0; fill: none; stroke: currentColor; stroke-width: .46;
+  stroke-linecap: round; animation: stone-flash .52s ease-out;
+}
+.stone-flash[data-color="white"] { color: #fff1c8; }
+.stone-ring { stroke-width: .6; filter: drop-shadow(0 0 .85px currentColor); }
+@keyframes stone-flash {
+  from { transform: scale(.68); opacity: .96; }
+  to { transform: scale(1.38); opacity: 0; }
+}
+.win-lines { color: #9df4cf; }
+.win-lines[data-result="lost"] { color: #ffd19d; }
+.win-trace {
+  stroke: currentColor; stroke-width: .95; stroke-linecap: round;
+  filter: drop-shadow(0 0 1px currentColor);
+}
+.win-trace.reveal { stroke-dasharray: 100; animation: win-trace .55s ease-out; }
+@keyframes win-trace {
+  from { stroke-dashoffset: 100; }
+  to { stroke-dashoffset: 0; }
+}
 .grid-lines { fill: none; stroke: var(--rule); stroke-width: .3; }
 .grid-star { fill: #a9b7b6; }
 .coordinate {

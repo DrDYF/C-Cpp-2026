@@ -61,13 +61,95 @@ let levelPointer = null;
 paintSpace($("space"));
 const setSkyStreaks = initSkyStreaks($("sky-streaks"));
 const syncLevelSparks = initLevelSparks($("level-sparks"));
+const playSound = initGameSound($("sound-toggle"));
 const drawBoard = initBoard((x, y) => {
   if (writing || disconnected || current?.phase !== "player") return;
   if (current.moves.some(move => move.x === x && move.y === y)) return;
   void act("move", { id: current.id, revision: current.revision, x, y });
-});
+}, playSound);
 initRailResize();
 renderWinChart(null);
+
+function initGameSound(button) {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) {
+    button.hidden = true;
+    return () => {};
+  }
+  const key = "gomoku:muted";
+  let muted = false;
+  try { muted = localStorage.getItem(key) === "true"; } catch {}
+  let audio, volume, noise;
+  const update = () => {
+    button.setAttribute("aria-pressed", String(muted));
+    button.title = muted ? "开启音效" : "静音";
+    button.querySelector("use").setAttribute("href", muted ? "#i-volume-off" : "#i-volume");
+    if (volume) volume.gain.value = muted ? 0 : .42;
+  };
+  const unlock = () => {
+    if (muted) return;
+    try {
+      if (!audio) {
+        audio = new Audio();
+        volume = audio.createGain();
+        volume.connect(audio.destination);
+        noise = audio.createBuffer(1, Math.ceil(audio.sampleRate * .06), audio.sampleRate);
+        const samples = noise.getChannelData(0);
+        for (let i = 0; i < samples.length; ++i) samples[i] = 2 * Math.random() - 1;
+        update();
+      }
+      if (audio.state !== "running") void audio.resume().catch(() => {});
+    } catch {}
+  };
+  update();
+  // 浏览器要求实际交互后才可播放；轮询回包不能负责解锁。
+  document.addEventListener("click", unlock, { capture: true });
+  button.addEventListener("click", () => {
+    muted = !muted;
+    try { localStorage.setItem(key, String(muted)); } catch {}
+    update();
+    if (!muted) unlock();
+  });
+
+  function voice(source, at, length, peak, filter) {
+    const envelope = audio.createGain();
+    envelope.gain.setValueAtTime(.001, at);
+    envelope.gain.exponentialRampToValueAtTime(peak, at + .003);
+    envelope.gain.exponentialRampToValueAtTime(.001, at + length);
+    envelope.connect(volume);
+    if (filter) {
+      source.connect(filter);
+      filter.connect(envelope);
+    } else source.connect(envelope);
+    source.onended = () => { source.disconnect(); filter?.disconnect(); envelope.disconnect(); };
+    source.start(at);
+    source.stop(at + length);
+  }
+  function note(at, hz, end, length, peak) {
+    const tone = audio.createOscillator();
+    tone.frequency.setValueAtTime(hz, at);
+    tone.frequency.exponentialRampToValueAtTime(end, at + length);
+    voice(tone, at, length, peak);
+  }
+  return (moves, phase) => {
+    if (muted || audio?.state !== "running" || document.hidden) return;
+    const start = audio.currentTime + .015;
+    moves.forEach(({ color }, i) => {
+      const at = start + i * .09;
+      const black = color === "black";
+      const hz = black ? 235 : 385;
+      note(at, hz, hz * .63, .085, .34);
+      const tap = audio.createBufferSource();
+      tap.buffer = noise;
+      const band = audio.createBiquadFilter();
+      band.type = "bandpass";
+      band.frequency.value = black ? 980 : 1740;
+      voice(tap, at, .045, .23, band);
+    });
+    const notes = phase === "won" ? [392, 494, 587] : phase === "lost" ? [392, 330, 262] : [];
+    notes.forEach((hz, i) => note(start + moves.length * .09 + i * .075, hz, hz, .24, .18));
+  };
+}
 
 function initRailResize() {
   const handle = $("rail-resize"), rail = $("sidebar");
@@ -270,7 +352,7 @@ function render() {
   $("ai-indicator").classList.toggle("is-turn", ["thinking", "queued", "preparing"].includes(phase) && !disconnected);
 
   const blocked = writing || disconnected || closed;
-  drawBoard(game, blocked);
+  drawBoard(game, blocked, !disconnected && !closed);
   const enabled = !blocked && !!game && phase !== "archived";
   difficulty.disabled = !enabled && !savingLevel;
   renderModel(game, enabled);
