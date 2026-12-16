@@ -178,6 +178,13 @@ struct NativeEngine::Process {
         }
     }
 
+    std::string readRapfiLine(Clock::time_point deadline,const std::atomic<bool>* cancel,const char* timeout) {
+        auto line=readLine(deadline,cancel,timeout);
+        if(line.rfind("ERROR",0)==0 || line.rfind("UNKNOWN",0)==0)
+            throw std::runtime_error(line);
+        return line;
+    }
+
     ai::worker::Reply readReply(Clock::time_point deadline,const std::atomic<bool>* cancel,const char* timeout) {
         ai::worker::Reply reply{};
         readExact(&reply,sizeof(reply),deadline,cancel,timeout);
@@ -227,15 +234,22 @@ void NativeEngine::ensureReady(Clock::time_point deadline,const std::atomic<bool
     auto candidate=std::make_unique<Process>();
     if(model_==EngineModel::Rapfi) {
         candidate->start(workerDirectory_,L"pbrain-rapfi-windows-sse.exe");
+        const auto read=[&] { return candidate->readRapfiLine(deadline,cancel,initializationTimeout); };
+        const auto waitForOk=[&] { while(read()!="OK") {} };
         candidate->sendText("START 15\n");
-        for(;;) {
-            const auto line=candidate->readLine(deadline,cancel,initializationTimeout);
-            if(line=="OK") break;
-            if(line.rfind("ERROR",0)==0 || line.rfind("UNKNOWN",0)==0)
-                throw std::runtime_error(line);
-        }
+        waitForOk();
+        // START 不会加载权重。先在准备阶段走一手空盘，再重开，避免首手预算被模型冷启动吃掉。
         candidate->sendText("INFO rule 0\nINFO thread_num 1\nINFO pondering 0\n"
-                            "INFO max_memory 134217728\nINFO timeout_match 0\nINFO show_detail 2\n");
+                            "INFO max_memory 134217728\nINFO timeout_match 0\nINFO timeout_turn 1\nBEGIN\n");
+        for(;;) {
+            Point p;
+            if(!readPoint(read(),p)) continue;
+            if(!p.isValid()) throw std::runtime_error("Invalid Rapfi warm-up move");
+            break;
+        }
+        candidate->sendText("RESTART\n");
+        waitForOk();
+        candidate->sendText("INFO show_detail 2\n");
         process_=std::move(candidate);
         return;
     }
@@ -282,9 +296,7 @@ EngineResult NativeEngine::thinkRapfi(const Board& board,long long budgetMs,Cloc
     RapfiIteration pending,completed;
     bool primary=false;
     for(;;) {
-        const auto line=process_->readLine(deadline,cancel,searchTimeout);
-        if(line.rfind("ERROR",0)==0 || line.rfind("UNKNOWN",0)==0)
-            throw std::runtime_error(line);
+        const auto line=process_->readRapfiLine(deadline,cancel,searchTimeout);
         const std::string_view text=line;
         if(text.substr(0,5)=="INFO ") {
             const auto split=text.find(' ',5);
@@ -346,7 +358,8 @@ EngineResult NativeEngine::think(const Board& board,int budgetMs,const std::atom
         check(deadline,cancel,searchTimeout);
         // 为子进程回包留余量，宿主仍按整手预算截止。
         const auto remaining=std::chrono::ceil<std::chrono::milliseconds>(deadline-Clock::now()).count();
-        const auto reserve=std::min<long long>(750,budgetMs/10);
+        const auto reserve=model_==EngineModel::Rapfi
+            ? std::clamp(budgetMs/10,120,750) : std::min(750,budgetMs/10);
         const auto requestBudget=std::max<long long>(1,remaining-reserve);
         if(model_==EngineModel::Rapfi) return thinkRapfi(board,requestBudget,deadline,cancel,progress);
 
