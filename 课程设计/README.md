@@ -107,7 +107,7 @@ gobang_search_worker.exe（独立搜索进程）
 
 主界面：
 
-![主界面](docs/images/main.png)
+![主界面动态星空](docs/images/main-animation.webp)
 
 对局与胜率/搜索信息：
 
@@ -115,7 +115,7 @@ gobang_search_worker.exe（独立搜索进程）
 
 难度档位面板：
 
-![难度档位](docs/images/levels.png)
+![GomoCup 档位渐变与粒子动画](docs/images/levels-animation.webp)
 
 ---
 
@@ -131,3 +131,4 @@ gobang_search_worker.exe（独立搜索进程）
 ## 参考
 
 - [Rapfi](https://github.com/dhbloo/rapfi)：估值网络权重
+- [本项目WASM版](https://www.bilibili.com/toy/gomoku-alert-einstein/index.html)
