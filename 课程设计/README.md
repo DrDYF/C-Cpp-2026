@@ -28,9 +28,8 @@
 - **运行平台**：Windows x64
 
 ```powershell
-# 构建以本机为例
-cd C:\\Users\\Dr_DYF\\Desktop\\C-Cpp-2026\\课程设计
-cmake --preset desktop -G Ninja -DCMAKE_CXX_COMPILER=g++
+# 在「课程设计」目录（CMakeLists.txt 所在目录）执行
+cmake --preset desktop -DCMAKE_CXX_COMPILER=g++
 cmake --build --preset desktop
 .\build\desktop\gobang.exe
 ```

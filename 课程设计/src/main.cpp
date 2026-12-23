@@ -4,12 +4,14 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -18,7 +20,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <shellapi.h>
 
 namespace {
 namespace fs=std::filesystem;
@@ -47,11 +48,11 @@ constexpr std::string_view jsonType="application/json; charset=utf-8";
 std::string_view resource(int id) {
     HMODULE module=GetModuleHandleW(nullptr);
     HRSRC found=FindResourceW(module,MAKEINTRESOURCEW(id),MAKEINTRESOURCEW(10));
-    if(!found) throw std::runtime_error{""};
+    if(!found) throw std::runtime_error("Missing embedded resource: "+std::to_string(id));
     const HGLOBAL loaded=LoadResource(module,found);
     const auto size=SizeofResource(module,found);
     const auto* bytes=static_cast<const char*>(loaded ? LockResource(loaded) : nullptr);
-    if(!bytes || !size) throw std::runtime_error{""};
+    if(!bytes || !size) throw std::runtime_error("Unreadable embedded resource: "+std::to_string(id));
     return {bytes,size};
 }
 
@@ -86,18 +87,21 @@ public:
 
         fs::create_directories(base);
         const auto temporary=base/(L".tmp-"+id);
-        if(!fs::create_directory(temporary)) throw std::runtime_error{""};
+        if(!fs::create_directory(temporary)) throw std::runtime_error("Engine staging directory already exists");
         try {
             for(const auto& file:engineFiles) {
                 const auto data=resource(file.id);
                 const auto path=temporary/file.name;
                 const auto handle=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
                                               FILE_ATTRIBUTE_NORMAL,nullptr);
-                if(handle==INVALID_HANDLE_VALUE) throw std::runtime_error{""};
+                if(handle==INVALID_HANDLE_VALUE)
+                    throw std::system_error(GetLastError(),std::system_category(),"Creating engine file "+std::to_string(file.id));
                 DWORD written=0;
                 const auto ok=WriteFile(handle,data.data(),static_cast<DWORD>(data.size()),&written,nullptr);
+                const auto writeError=ok ? ERROR_WRITE_FAULT : GetLastError();
                 CloseHandle(handle);
-                if(!ok || written!=data.size()) throw std::runtime_error{""};
+                if(!ok || written!=data.size())
+                    throw std::system_error(writeError,std::system_category(),"Writing engine file "+std::to_string(file.id));
             }
         } catch(...) {
             cleanupDirectory(temporary);
@@ -109,7 +113,7 @@ public:
         fs::rename(temporary,dir_,error);
         if(error) {
             cleanupDirectory(temporary);
-            if(!validCache(dir_)) throw std::runtime_error{""};
+            if(!validCache(dir_)) throw fs::filesystem_error("Installing engine cache",temporary,dir_,error);
         }
     }
     EnginePayload(const EnginePayload&)=delete;
@@ -134,30 +138,56 @@ private:
 };
 
 struct Startup {
-    bool browser=true;
+    bool showStartupDialog=true;
     unsigned short port=0;
     fs::path urlFile;
 };
 void readOptions(int argc,char** argv,Startup& args) {
     for(int i=1;i<argc;++i) {
         const std::string_view arg=argv[i];
-        if(arg=="--no-browser") args.browser=false;
+        if(arg=="--no-browser") args.showStartupDialog=false;
         else if(arg=="--url-file" && i+1<argc) args.urlFile=argv[++i];
         else if(arg=="--port" && i+1<argc) {
             const std::string_view text=argv[++i];
             unsigned value=0;
             const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
             if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size() || value>65535)
-                throw std::runtime_error{""};
+                throw std::runtime_error("Invalid --port value");
             args.port=static_cast<unsigned short>(value);
-        } else throw std::runtime_error{""};
+        } else throw std::runtime_error("Unknown or incomplete startup option");
     }
 }
 
-void openBrowser(std::string_view url) {
+bool copyAddress(const std::wstring& address) {
+    HWND owner=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,0,0,nullptr,nullptr,
+                               GetModuleHandleW(nullptr),nullptr);
+    if(!owner) return false;
+    const auto size=(address.size()+1)*sizeof(wchar_t);
+    HGLOBAL data=GlobalAlloc(GMEM_MOVEABLE,size);
+    bool copied=false;
+    if(data) {
+        if(auto* buffer=GlobalLock(data)) {
+            std::memcpy(buffer,address.c_str(),size);
+            GlobalUnlock(data);
+            if(OpenClipboard(owner)) {
+                copied=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,data)!=nullptr;
+                CloseClipboard();
+            }
+        }
+        if(!copied) GlobalFree(data);
+    }
+    DestroyWindow(owner);
+    return copied;
+}
+
+void showGameAddress(std::string_view url) {
     const std::wstring address(url.begin(),url.end());
-    if(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",address.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
-        throw std::runtime_error{""};
+    const bool copied=copyAddress(address);
+    const std::wstring message=
+        (copied ? L"游戏地址复制好了。\n\n"
+                : L"在浏览器地址栏输入下面的地址。\n\n")
+        +address;
+    MessageBoxW(nullptr,message.c_str(),L"打开五子棋",MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
 }
 
 void serve(Startup args) {
@@ -186,18 +216,19 @@ void serve(Startup args) {
             auto reply=sessions.action(data);
             return {reply.status,jsonType,std::move(reply.body)};
         }
-        return {404,jsonType,u8R"({"error":"请求的页面不存在。" })"};
+        return {404,jsonType,u8R"({"error":"噶了。" })"};
     };
     web::runLocalServer(args.port,handle,[&](std::string_view url) {
         std::cout<<url<<std::endl;
         if(!args.urlFile.empty()) {
             std::ofstream file(args.urlFile,std::ios::trunc);
             file<<url<<'\n';
-            if(!file) throw std::runtime_error{""};
+            if(!file) throw std::runtime_error("Cannot write --url-file");
         }
-        if(args.browser) openBrowser(url);
+        if(args.showStartupDialog) showGameAddress(url);
+        lastRequest=Clock::now();
     },[&] {
-        if(quitting || (args.browser && Clock::now()-lastRequest>=std::chrono::minutes(4))) return false;
+        if(quitting || (args.showStartupDialog && Clock::now()-lastRequest>=std::chrono::minutes(4))) return false;
         sessions.tick();
         return true;
     });
@@ -211,7 +242,13 @@ int main(int argc,char** argv) {
         readOptions(argc,argv,args);
         serve(args);
         return 0;
+    } catch(const std::exception& error) {
+        std::cerr<<error.what()<<'\n';
+        if(args.showStartupDialog) MessageBoxA(nullptr,error.what(),"Gomoku startup failed",MB_OK|MB_ICONERROR);
+        return 1;
     } catch(...) {
+        std::cerr<<"Unknown startup error\n";
+        if(args.showStartupDialog) MessageBoxW(nullptr,L"Unknown startup error",L"Gomoku startup failed",MB_OK|MB_ICONERROR);
         return 1;
     }
 }
